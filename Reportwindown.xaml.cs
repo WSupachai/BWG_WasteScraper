@@ -179,7 +179,7 @@ namespace BWG_WasteScraper
                 {
                     // ตั้งค่าระบุตำแหน่งเซฟไฟล์รายงานไปโผล่ที่หน้าจอ Desktop อัตโนมัติ
                     string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-                    string fileName = $"BWG_WasteReport_{timestamp}.xlsx";
+                    string fileName = $"BWG_WastePermitReport_{timestamp}.xlsx";
                     string desktopPath = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
                     string filePath = Path.Combine(desktopPath, fileName);
 

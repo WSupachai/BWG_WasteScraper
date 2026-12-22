@@ -12,20 +12,28 @@ namespace BWG_WasteScraper
             InitializeComponent();
         }
 
-
         //private async void BtnLoginSubmit_Click(object sender, RoutedEventArgs e)
         //{
-        //    //DEV MODE
-        //    MainScraperWindow scraperWindow = new MainScraperWindow("DEV MODE");
-        //    scraperWindow.Show();
+        //    Window nextWindow;
 
+        //    if (RbOldSystem.IsChecked == true)
+        //    {
+        //        nextWindow = new MainScraperWindow("DEV MODE");
+        //    }
+        //    else
+        //    {
+        //        nextWindow = new WastePermit("DEV MODE");
+        //    }
+
+        //    nextWindow.Show();
         //    this.Close();
+
         //}
 
 
         // 🎯 ฟังก์ชันดักจังหวะการกดปุ่ม "🔓 ตรวจสอบสิทธิ์เข้าใช้งาน"
         private async void BtnLoginSubmit_Click(object sender, RoutedEventArgs e)
-        {        
+        {
             string user = TxtUsername.Text.Trim();
             string pass = TxtPassword.Password.Trim(); // ดึงความลับอย่างปลอดภัยจาก PasswordBox
 
@@ -44,11 +52,26 @@ namespace BWG_WasteScraper
 
             if (loginResult == "True")
             {
-                // เปิดหน้ากาก Scraper หลัก โยนสัมภาระกรอกข้อมูลข้ามฟากไป
-                MainScraperWindow scraperWindow = new MainScraperWindow(user);
-                scraperWindow.Show();
+                //// เปิดหน้ากาก Scraper หลัก โยนสัมภาระกรอกข้อมูลข้ามฟากไป
+                //MainScraperWindow scraperWindow = new MainScraperWindow(user);
+                //scraperWindow.Show();
 
-                // สั่งทำลายและปิดบานหน้าต่าง Login ทิ้งเพื่อเคลียร์แรม
+                //// สั่งทำลายและปิดบานหน้าต่าง Login ทิ้งเพื่อเคลียร์แรม
+                //this.Close();
+
+
+                Window nextWindow;
+
+                if (RbOldSystem.IsChecked == true)
+                {
+                    nextWindow = new MainScraperWindow(user);
+                }
+                else
+                {
+                    nextWindow = new WastePermit(user);
+                }
+
+                nextWindow.Show();
                 this.Close();
             }
             else
@@ -66,7 +89,7 @@ namespace BWG_WasteScraper
             // จำลองลอจิก Select Case จากโค้ดเดิมของพี่
             appId = "26";
  
-            string version = "1.0.6"; 
+            string version = "1.1.1"; 
 
             // ใช้ระบบจัดการ Context ด้วยการเปิดท่อเชื่อม SQL Connection 
             using (SqlConnection conn = new SqlConnection(connString))
