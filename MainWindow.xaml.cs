@@ -10,75 +10,25 @@ namespace BWG_WasteScraper
         public MainWindow()
         {
             InitializeComponent();
+            LoadRememberedUser();
         }
 
-        //private async void BtnLoginSubmit_Click(object sender, RoutedEventArgs e)
-        //{
-        //    Window nextWindow;
+        // 🔐 โหลดชื่อผู้ใช้ที่จดจำไว้ (ไม่จำรหัสผ่านแอป เพราะเป็นบัญชีรายบุคคล)
+        private void LoadRememberedUser()
+        {
+            var saved = CredentialStore.Load();
+            if (string.IsNullOrEmpty(saved.AppUsername)) return;
 
-        //    if (RbOldSystem.IsChecked == true)
-        //    {
-        //        nextWindow = new MainScraperWindow("DEV MODE");
-        //    }
-        //    else
-        //    {
-        //        nextWindow = new WastePermit("DEV MODE");
-        //    }
-
-        //    nextWindow.Show();
-        //    this.Close();
-
-        //}
-
+            TxtUsername.Text = saved.AppUsername;
+            ChkRemember.IsChecked = true;
+            Loaded += (_, _) => TxtPassword.Focus();   // ให้เคอร์เซอร์รอที่ช่องรหัสผ่านเลย
+        }
 
         // 🎯 ฟังก์ชันดักจังหวะการกดปุ่ม "🔓 ตรวจสอบสิทธิ์เข้าใช้งาน"
-        private async void BtnLoginSubmit_Click(object sender, RoutedEventArgs e)
+        private void BtnLoginSubmit_Click(object sender, RoutedEventArgs e)
         {
-            string user = TxtUsername.Text.Trim();
-            string pass = TxtPassword.Password.Trim(); // ดึงความลับอย่างปลอดภัยจาก PasswordBox
-
-            // ดักฟิลด์ว่างพื้นฐาน
-            if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(pass))
-            {
-                MessageBox.Show("กรุณากรอก Username และ Password ให้ครบถ้วนก่อนเข้าสู่ระบบ", "ระบบความปลอดภัย", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-
-            // ล็อกปุ่มกดชั่วคราว ป้องกันการรัวปุ่มซ้ำขณะคิวรีฐานข้อมูลหมุนอยู่
-            BtnLoginSubmit.IsEnabled = false;
-
-            // รันการเช็กสิทธิ์ผ่านระบบมัลติเธรด (Async/Await) หน้าจอ Login จะได้ไม่กระตุกค้าง
-            string loginResult = await CheckUserAccessAsync(user, pass);
-
-            if (loginResult == "True")
-            {
-                //// เปิดหน้ากาก Scraper หลัก โยนสัมภาระกรอกข้อมูลข้ามฟากไป
-                //MainScraperWindow scraperWindow = new MainScraperWindow(user);
-                //scraperWindow.Show();
-
-                //// สั่งทำลายและปิดบานหน้าต่าง Login ทิ้งเพื่อเคลียร์แรม
-                //this.Close();
-
-
-                Window nextWindow;
-
-                if (RbOldSystem.IsChecked == true)
-                {
-                    nextWindow = new MainScraperWindow(user);
-                }
-                else
-                {
-                    nextWindow = new WastePermit(user);
-                }
-
-                nextWindow.Show();
-                this.Close();
-            }
-            else
-            {
-                // ถ้าผลลัพธ์เป็นอย่างอื่น (หรือ False) คืนชีพปุ่มให้Userลองกรอกใหม่
-                BtnLoginSubmit.IsEnabled = true;
-            }
+            //DevMode();
+            Login();
         }
 
         private async Task<string> CheckUserAccessAsync(string userName, string password)
@@ -89,7 +39,7 @@ namespace BWG_WasteScraper
             // จำลองลอจิก Select Case จากโค้ดเดิมของพี่
             appId = "26";
  
-            string version = "1.1.1"; 
+            string version = "1.1.2"; 
 
             // ใช้ระบบจัดการ Context ด้วยการเปิดท่อเชื่อม SQL Connection 
             using (SqlConnection conn = new SqlConnection(connString))
@@ -148,6 +98,68 @@ namespace BWG_WasteScraper
             }
 
             return result;
+        }
+
+        private void DevMode()
+        {
+            Window nextWindow;
+
+            if (RbOldSystem.IsChecked == true)
+            {
+                nextWindow = new MainScraperWindow("DEV MODE");
+            }
+            else
+            {
+                nextWindow = new WastePermit("DEV MODE");
+            }
+
+            nextWindow.Show();
+            this.Close();
+        }
+
+        private async void Login() 
+        {
+            string user = TxtUsername.Text.Trim();
+            string pass = TxtPassword.Password.Trim(); // ดึงความลับอย่างปลอดภัยจาก PasswordBox
+
+            // ดักฟิลด์ว่างพื้นฐาน
+            if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(pass))
+            {
+                MessageBox.Show("กรุณากรอก Username และ Password ให้ครบถ้วนก่อนเข้าสู่ระบบ", "ระบบความปลอดภัย", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            // ล็อกปุ่มกดชั่วคราว ป้องกันการรัวปุ่มซ้ำขณะคิวรีฐานข้อมูลหมุนอยู่
+            BtnLoginSubmit.IsEnabled = false;
+
+            // รันการเช็กสิทธิ์ผ่านระบบมัลติเธรด (Async/Await) หน้าจอ Login จะได้ไม่กระตุกค้าง
+            string loginResult = await CheckUserAccessAsync(user, pass);
+
+            if (loginResult == "True")
+            {
+                // จดจำ / ลืม ชื่อผู้ใช้ ตามที่ติ๊กไว้ (บันทึกเฉพาะตอน login สำเร็จ)
+                bool remember = ChkRemember.IsChecked == true;
+                CredentialStore.Update(s => s.AppUsername = remember ? user : null);
+
+                Window nextWindow;
+
+                if (RbOldSystem.IsChecked == true)
+                {
+                    nextWindow = new MainScraperWindow(user);
+                }
+                else
+                {
+                    nextWindow = new WastePermit(user);
+                }
+
+                nextWindow.Show();
+                this.Close();
+            }
+            else
+            {
+                // ถ้าผลลัพธ์เป็นอย่างอื่น (หรือ False) คืนชีพปุ่มให้Userลองกรอกใหม่
+                BtnLoginSubmit.IsEnabled = true;
+            }
         }
 
     }

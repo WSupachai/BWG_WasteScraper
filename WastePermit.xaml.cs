@@ -20,10 +20,51 @@ namespace BWG_WasteScraper
         string? _connString = AppSettings.ConnectionString;
         private readonly AcceptanceDb _db = new AcceptanceDb();
 
+        // โฟลเดอร์เก็บไฟล์ debug (screenshot/html) — ต้องเขียนได้โดยไม่ต้องเป็น admin
+        // ห้ามใช้ path relative เพราะเมื่อติดตั้งใน Program Files จะเขียนไม่ได้ (Access denied)
+        private static readonly string OutputDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "BWG", "BWG_WasteScraper", "output");
+
+        private static string OutPath(string fileName)
+        {
+            Directory.CreateDirectory(OutputDir);
+            return Path.Combine(OutputDir, fileName);
+        }
+
+        // เขียนไฟล์ debug แบบไม่ทำให้งานหลักล้ม ถ้าเขียนไม่ได้แค่ข้ามไป
+        private static async Task TryWriteDebugAsync(string fileName, Func<Task<string>> content)
+        {
+            try { await File.WriteAllTextAsync(OutPath(fileName), await content()); }
+            catch { }
+        }
+
         public WastePermit(string appUsername)
         {
             InitializeComponent();
             TxtWelcome.Text = $"ผู้ใช้งานแอป: {appUsername}";
+            LoadRememberedWebLogin();
+        }
+
+        // 🔐 โหลดบัญชีเว็บกรมโรงงานที่จดจำไว้ (เข้ารหัสด้วย DPAPI ใน %LOCALAPPDATA%)
+        private void LoadRememberedWebLogin()
+        {
+            var saved = CredentialStore.Load();
+            if (string.IsNullOrEmpty(saved.WebUsername)) return;
+
+            TxtWebUsername.Text = saved.WebUsername;
+            TxtWebPassword.Password = saved.WebPassword ?? "";
+            ChkRememberWeb.IsChecked = true;
+        }
+
+        private void BtnForgetWeb_Click(object sender, RoutedEventArgs e)
+        {
+            CredentialStore.Update(s => { s.WebUsername = null; s.WebPassword = null; });
+            TxtWebUsername.Clear();
+            TxtWebPassword.Clear();
+            ChkRememberWeb.IsChecked = false;
+            MessageBox.Show("ล้างบัญชีเว็บที่จดจำไว้เรียบร้อยแล้ว", "จดจำบัญชี",
+                MessageBoxButton.OK, MessageBoxImage.Information);
         }
         private void UpdateLog(string message)
         {
@@ -57,6 +98,7 @@ namespace BWG_WasteScraper
 
             string webUser = TxtWebUsername.Text.Trim();
             string webPass = TxtWebPassword.Password.Trim();
+            bool rememberWeb = ChkRememberWeb.IsChecked == true;   // อ่านค่าจาก UI ก่อนเข้า Task.Run
 
             BtnStart.IsEnabled = false;
             TxtLogs.Clear();
@@ -72,7 +114,6 @@ namespace BWG_WasteScraper
                     UpdateLog("📦 กำลังตรวจสอบความพร้อมของ Chromium Browser ...");
                     Microsoft.Playwright.Program.Main(new[] { "install" });
                     UpdateLog("🚀 เริ่มต้นระบบ Playwright แบบซ่อนหน้าต่าง...");
-                    //Login(webUser, webPass);
                     const int FactorySwitchDelayMs = 10000;
                     using var playwright = await Playwright.CreateAsync();
                     await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions { Headless = true });
@@ -89,6 +130,13 @@ namespace BWG_WasteScraper
                     await factoryCard.WaitForAsync(new() { Timeout = 15000 });
                     UpdateLog("⏳ รอระบบตรวจสอบรหัสผ่านหน้าเว็บ...");
                     UpdateLog("✅ ล็อกอินสำเร็จ!");
+
+                    // จดจำ / ลืม บัญชีเว็บ — บันทึกหลัง login เว็บสำเร็จเท่านั้น รหัสผิดจะไม่ถูกจำ
+                    CredentialStore.Update(s =>
+                    {
+                        s.WebUsername = rememberWeb ? webUser : null;
+                        s.WebPassword = rememberWeb ? webPass : null;
+                    });
 
                     // ---------- 2) เปิด dropdown (accordion) รายการแรก ----------
                     var summary = page.Locator("[data-testid^='accordion-summary-']").First;
@@ -183,7 +231,8 @@ namespace BWG_WasteScraper
                         {
                             UpdateLog($"โรงงานที่ {i + 1} ผิดพลาด: {ex.Message}");
                             failed.Add($"[{i + 1}] {optionTexts[i]}");
-                            await page.ScreenshotAsync(new() { Path = $"output/error-factory-{i + 1:00}.png" });
+                            try { await page.ScreenshotAsync(new() { Path = OutPath($"error-factory-{i + 1:00}.png") }); }
+                            catch (Exception shotEx) { UpdateLog($"บันทึก screenshot ไม่ได้: {shotEx.Message}"); }
                             // ไปโรงงานถัดไปต่อ ไม่หยุดทั้งโปรแกรม
                         }
                     }
@@ -235,8 +284,8 @@ namespace BWG_WasteScraper
                                 catch (TimeoutException)
                                 {
                                     //await page.ScreenshotAsync(new() { Path = $"output/datepicker-{name}.png" });
-                                    await File.WriteAllTextAsync($"output/datepicker-{name}.html", await page.ContentAsync());
-                                    throw new Exception($"ไม่พบ popup ปฏิทิน ดู output/datepicker-{name}.png และ .html");
+                                    await TryWriteDebugAsync($"datepicker-{name}.html", () => page.ContentAsync());
+                                    throw new Exception($"ไม่พบ popup ปฏิทิน ดู {OutPath($"datepicker-{name}.html")}");
                                 }
                             }
 
@@ -255,14 +304,14 @@ namespace BWG_WasteScraper
                                 var navBtn = monthDiff > 0 ? popup.Locator(nextSel).Last : popup.Locator(prevSel).First;
                                 if (await navBtn.CountAsync() == 0)
                                 {
-                                    await File.WriteAllTextAsync($"output/datepicker-{name}.html", await popup.EvaluateAsync<string>("e => e.outerHTML"));
-                                    throw new Exception($"หาปุ่มเปลี่ยนเดือนไม่เจอ ดู output/datepicker-{name}.html");
+                                    await TryWriteDebugAsync($"datepicker-{name}.html", () => popup.EvaluateAsync<string>("e => e.outerHTML"));
+                                    throw new Exception($"หาปุ่มเปลี่ยนเดือนไม่เจอ ดู {OutPath($"datepicker-{name}.html")}");
                                 }
                                 await navBtn.ClickAsync();
                                 await page.WaitForTimeoutAsync(200);   // รอปฏิทินวาดเดือนใหม่
                             }
 
-                            await File.WriteAllTextAsync($"output/datepicker-{name}.html", await popup.EvaluateAsync<string>("e => e.outerHTML"));
+                            await TryWriteDebugAsync($"datepicker-{name}.html", () => popup.EvaluateAsync<string>("e => e.outerHTML"));
                             //await page.ScreenshotAsync(new() { Path = $"output/datepicker-{name}.png" });
 
                             // วันที่ 1-15 ใช้ตัวแรก กันชนกับวันท้ายเดือนก่อนที่ปฏิทินแสดงโชว์, วันที่ 16+ ใช้ตัวสุดท้าย
@@ -276,15 +325,9 @@ namespace BWG_WasteScraper
                             if (await ok.CountAsync() > 0) await ok.First.ClickAsync();
 
                             await Assertions.Expect(input).ToHaveValueAsync(new Regex(".+"));
-                            UpdateLog($"เลือก{name}แล้ว: {await input.InputValueAsync()}");
+                            //UpdateLog($"เลือก{name}แล้ว: {await input.InputValueAsync()}");
                             await RandomDelay(500, 1000);
                         }
-
-                        //var startDate = DateTime.Now;
-                        //var endDate = startDate.AddDays(10);
-
-                        //await PickDateAsync("acceptance-search-date-from", "วันที่เริ่มต้น", startDate);
-                        //await PickDateAsync("acceptance-search-date-to", "วันที่สิ้นสุด", endDate);
 
                         await SelectSearchDatesAsync(dateFrom, dateTo);
 
@@ -451,100 +494,9 @@ namespace BWG_WasteScraper
                             await SelectTabAsync(tabId);
                             await ScrapeTabAsync(tabId, tabName, counts[tabId]);
                         }
-
-                        //// ---------- 7) แท็บ "รายการรอตอบรับ" อ่านจำนวนจากชื่อแท็บ เช่น "(1)" ----------
-                        //var pendingTab = page.GetByTestId("acceptance-tab-pending");
-                        //await pendingTab.WaitForAsync();
-
-                        //if (await pendingTab.GetAttributeAsync("aria-selected") != "true")
-                        //{
-                        //    await pendingTab.ClickAsync();
-                        //    await Assertions.Expect(pendingTab).ToHaveAttributeAsync("aria-selected", "true");
-                        //    await RandomDelay(800, 1500);
-                        //}
-
-                        //var countMatch = Regex.Match(await pendingTab.InnerTextAsync(), @"\((\d+)\)");
-                        //var total = countMatch.Success ? int.Parse(countMatch.Groups[1].Value) : 0;
-                        //UpdateLog($"รายการรอตอบรับทั้งหมด: {total}");
-
-                        //// ---------- 8) วนอ่านทุกแถว ทุกหน้า ----------
-                        //var results = new List<AcceptanceRow>();
-                        //var details = new Dictionary<string, AcceptanceDetail>();   // key = id ของแถว   // key = id ของแถว
-                        //                                                            // ข้อมูลโรงงานผู้รับดำเนินการ: ชื่อจากช่องเลือกโรงงานที่หัวเว็บ, เลขทะเบียนจากตอนเลือกโรงงาน (ขั้นตอน 2)
-                        //UpdateLog($"ผู้รับดำเนินการ: {operatorName} ({operatorRegNo})");
-                        //if (total > 0)
-                        //{
-                        //    var grid = page.GetByTestId("acceptance-list-table");
-                        //    var rows = grid.Locator("div[role='row'][data-id]");
-
-                        //    while (results.Count < total)
-                        //    {
-                        //        await rows.First.WaitForAsync();
-                        //        var firstIdOnPage = await rows.First.GetAttributeAsync("data-id") ?? "";
-                        //        var rowCount = await rows.CountAsync();
-
-                        //        for (var i = 0; i < rowCount && results.Count < total; i++)
-                        //        {
-                        //            var row = rows.Nth(i);
-                        //            var id = await row.GetAttributeAsync("data-id") ?? "";
-
-                        //            async Task<string> CellAsync(string field) =>
-                        //                (await row.Locator($"[data-field='{field}']").InnerTextAsync()).Trim();
-
-                        //            var factoryCell = row.Locator("[data-field='generatorFactory']");
-
-                        //            results.Add(new AcceptanceRow(
-                        //                Id: id,
-                        //                Sequence: await CellAsync("sequence"),
-                        //                RequestNumber: await CellAsync("requestNumber"),
-                        //                FactoryName: (await factoryCell.Locator("p").InnerTextAsync()).Trim(),
-                        //                FactoryRegNo: (await factoryCell.Locator("span").InnerTextAsync()).Trim(),
-                        //                SubmittedAt: await CellAsync("submittedAt"),
-                        //                Status: await CellAsync("acceptanceStatus"),
-                        //                RequestType: await CellAsync("requestType"),
-                        //                Deadline: await row.GetByTestId($"acceptance-deadline-dot-{id}").GetAttributeAsync("aria-label") ?? ""));
-
-                        //            // ---------- เก็บข้อมูลแถวนี้เสร็จ: คลิก "ตรวจสอบ" แล้วรอหน้า detail ----------
-                        //            var listUrl = page.Url;
-                        //            await row.GetByTestId($"acceptance-inspect-btn-{id}").ClickAsync();
-                        //            await page.WaitForURLAsync(u => u != listUrl, new() { Timeout = 15000 });
-                        //            UpdateLog($"เข้าหน้า detail ของคำขอ {results[^1].RequestNumber}: {page.Url}");
-
-                        //            // TODO: logic หน้า detail ใส่ตรงนี้
-                        //            await RandomDelay(1000, 2000);
-                        //            var detail = await DetailScraper.ScrapeAsync(page);
-                        //            details[id] = detail;
-                        //            UpdateLog($"อ่านหน้า detail แล้ว: {detail.RequestNumber} มี {detail.Items.Count} รายการสิ่งปฏิกูล (หน้าเว็บระบุ {detail.ItemCount})");
-
-                        //            await _db.SaveAsync(results[^1], detail, operatorRegNo, operatorName);
-                        //            UpdateLog($"บันทึกลง DB แล้ว: {detail.RequestNumber} ({detail.Items.Count} รายการ)");
-
-
-                        //            // กลับหน้ารายการ เพื่อวนแถวถัดไป
-                        //            await page.GoBackAsync();
-                        //            await RandomDelay(1500, 3000);
-                        //            await grid.WaitForAsync();
-                        //            await rows.First.WaitForAsync();
-                        //        }
-
-                        //        // หาเลขหน้าปัจจุบัน แล้วกดไปหน้า +1
-                        //        var currentPage = int.Parse(await page
-                        //            .Locator("[data-testid^='pagination-page-'][aria-current='page']")
-                        //            .InnerTextAsync());
-                        //        var nextPageBtn = page.GetByTestId($"pagination-page-{currentPage + 1}");
-
-                        //        // ครบแล้ว หรือไม่มีปุ่มหน้าถัดไป ให้หยุด
-                        //        if (results.Count >= total || await nextPageBtn.CountAsync() == 0) break;
-
-                        //        await nextPageBtn.ClickAsync();
-                        //        // รอจนแถวแรกเปลี่ยน แปลว่าโหลดหน้าใหม่แล้ว
-                        //        await Assertions.Expect(rows.First).Not.ToHaveAttributeAsync("data-id", firstIdOnPage);
-                        //    }
-                        //}
-
                     }
 
-                    UpdateStatus("✅ สกัดและจัดเก็บข้อมูลเข้าฐานข้อมูล เรียบร้อย 100%!", "#00FF99");
+                    UpdateStatus("✅ สกัดและจัดเก็บข้อมูลเข้าฐานข้อมูล เรียบร้อย 100%!", "#FF10B981");
 
                 }
                 catch (Exception ex)

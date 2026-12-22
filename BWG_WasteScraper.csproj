@@ -24,6 +24,7 @@
     <PackageReference Include="Microsoft.Extensions.Configuration" Version="10.0.8" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.8" />
     <PackageReference Include="Microsoft.Playwright" Version="1.60.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.23" />
   </ItemGroup>
 
   <ItemGroup>

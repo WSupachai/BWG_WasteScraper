@@ -1,7 +1,7 @@
 ﻿<Window x:Class="BWG_WasteScraper.WastePermit"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="BWG Waste Scraper v1.0.6 - หน้าหลักระบบ" Height="780" Width="940"
+        Title="BWG Waste Scraper v1.1.2 - หน้าหลักระบบ" Height="780" Width="940"
         Background="#FFF8F5" WindowStartupLocation="CenterScreen"
         FontFamily="Leelawadee UI, Segoe UI, Tahoma" FontSize="14"
         TextOptions.TextFormattingMode="Display"
@@ -268,7 +268,7 @@
         <!-- ===== Header ===== -->
         <StackPanel Grid.Row="0" Margin="0,0,0,18">
             <Grid>
-                <TextBlock Text="🌸 WASTE DATA AUTOMATION" FontSize="26" FontWeight="Bold"
+                <TextBlock Text="🌸 ขออนุญาตนำสิ่งปฏิกูลหรือวัสดุที่ไม่ใช้แล้วออกนอกบริเวณโรงงาน (กอ.1) " FontSize="20" FontWeight="Bold"
                            Foreground="{StaticResource PrimaryBrush}"/>
                 <Border HorizontalAlignment="Right" VerticalAlignment="Center"
                         Background="#EDE7F8" CornerRadius="14" Padding="14,6">
@@ -314,7 +314,15 @@
                         <PasswordBox x:Name="TxtWebPassword" Style="{StaticResource SoftPasswordBox}"/>
                     </StackPanel>
 
-                    <StackPanel Grid.Row="0" Grid.Column="2" Margin="0,0,0,16"/>
+                    <StackPanel Grid.Row="0" Grid.Column="2" Margin="0,0,0,16"
+                                VerticalAlignment="Bottom" Orientation="Horizontal">
+                        <CheckBox x:Name="ChkRememberWeb" Content="จดจำบัญชีเว็บกรมโรงงาน" FontSize="13"
+                                  Foreground="{StaticResource TextMain}" VerticalAlignment="Center"
+                                  Margin="2,0,12,0"/>
+                        <Button x:Name="BtnForgetWeb" Content="ล้างข้อมูลที่จดจำ" FontSize="12"
+                                Padding="10,4" VerticalAlignment="Center" Cursor="Hand"
+                                Click="BtnForgetWeb_Click"/>
+                    </StackPanel>
 
                     <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,12,0">
                         <TextBlock Text="📅 ตั้งแต่วันที่ยื่นขอ (Date From)" FontSize="13"

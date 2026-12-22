@@ -188,7 +188,9 @@
             <!-- Password -->
             <TextBlock Text="PASSWORD" FontSize="13" FontWeight="Bold"
                        Foreground="{StaticResource AccentBrush}" Margin="4,0,0,6"/>
-            <PasswordBox x:Name="TxtPassword" Style="{StaticResource SoftPasswordBox}" Margin="0,0,0,22"/>
+            <PasswordBox x:Name="TxtPassword" Style="{StaticResource SoftPasswordBox}" Margin="0,0,0,10"/>
+            <CheckBox x:Name="ChkRemember" Content="จดจำชื่อผู้ใช้" FontSize="13"
+                      Foreground="{StaticResource TextMuted}" Margin="4,0,0,22"/>
 
             <!-- เลือกระบบ -->
             <TextBlock Text="เลือกระบบที่ต้องการเปิดหลังเข้าสู่ระบบ" FontSize="13" FontWeight="Bold"
