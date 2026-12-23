@@ -141,6 +141,7 @@ dotnet publish BWG_WasteScraper.csproj -p:PublishProfile=FolderProfile
 |---|---|
 | `App.xaml(.cs)` | จุดเริ่มโปรแกรม เปิด `MainWindow` |
 | `AppSettings.cs` | อ่าน `config.json` และให้ `ConnectionString` |
+| `UpdateChecker.cs` | ตรวจชุดอัปเดตก่อน login แล้วเปิด AppUpdater (ปกติอยู่ที่ `C:\Program Files\BWG\AppUpdater\` ระบุที่อื่นได้ด้วย `AppUpdaterPath` ใน `config.json`) |
 | `MainWindow.xaml(.cs)` | หน้า Login + เลือกระบบเก่า/ใหม่ |
 | `MainScraperWindow.xaml(.cs)` | บอทระบบเก่า (e-waste) + export Excel อัตโนมัติ |
 | `Reportwindown.xaml.cs` / `ReportWindown.xaml` | หน้ารายงานระบบเก่า |

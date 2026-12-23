@@ -132,6 +132,13 @@ namespace BWG_WasteScraper
             // ล็อกปุ่มกดชั่วคราว ป้องกันการรัวปุ่มซ้ำขณะคิวรีฐานข้อมูลหมุนอยู่
             BtnLoginSubmit.IsEnabled = false;
 
+            // มีชุดอัปเดตค้าง → ปิดโปรแกรมให้ AppUpdater ติดตั้ง แล้วเปิดกลับมาเอง
+            if (await UpdateChecker.TryStartAsync(connString, user, pass))
+            {
+                Application.Current.Shutdown();
+                return;
+            }
+
             // รันการเช็กสิทธิ์ผ่านระบบมัลติเธรด (Async/Await) หน้าจอ Login จะได้ไม่กระตุกค้าง
             string loginResult = await CheckUserAccessAsync(user, pass);
 
