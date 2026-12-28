@@ -119,7 +119,7 @@ namespace BWG_WasteScraper
                     Microsoft.Playwright.Program.Main(new[] { "install" });
                     const int FactorySwitchDelayMs = 10000;
                     using var playwright = await Playwright.CreateAsync();
-                    await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions { Headless = false });
+                    await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions { Headless = true });
                     var page = await browser.NewPageAsync();
                     // ---------- 1) Login ----------
                     _log.Info("กำลังเข้าสู่ระบบเว็บกรมโรงงาน");
