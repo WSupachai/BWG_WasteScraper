@@ -39,7 +39,7 @@ namespace BWG_WasteScraper
             // จำลองลอจิก Select Case จากโค้ดเดิมของพี่
             appId = "26";
  
-            string version = "1.1.2"; 
+            string version = "1.1.4"; 
 
             // ใช้ระบบจัดการ Context ด้วยการเปิดท่อเชื่อม SQL Connection 
             using (SqlConnection conn = new SqlConnection(connString))

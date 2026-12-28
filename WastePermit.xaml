@@ -354,16 +354,14 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <TextBlock Grid.Row="0" Text="📋 PROCESS LOGS" FontSize="13" FontWeight="Bold"
+            <TextBlock Grid.Row="0" Text="📋 ความคืบหน้า" FontSize="13" FontWeight="Bold"
                        Foreground="{StaticResource AccentBrush}" Margin="4,0,0,8"/>
             <Border Grid.Row="1" Background="{StaticResource CardBrush}"
                     BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
                     CornerRadius="16" Effect="{StaticResource SoftShadow}">
-                <ScrollViewer x:Name="LogScrollViewer" VerticalScrollBarVisibility="Auto">
-                    <TextBox x:Name="TxtLogs" Background="Transparent" Foreground="{StaticResource TextMain}"
-                             BorderThickness="0" FontFamily="Consolas, Leelawadee UI" FontSize="13.5"
-                             IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" Margin="14"/>
-                </ScrollViewer>
+                <RichTextBox x:Name="TxtLogs" Background="Transparent" Foreground="{StaticResource TextMain}"
+                             BorderThickness="0" FontSize="14" IsReadOnly="True"
+                             VerticalScrollBarVisibility="Auto" Margin="12"/>
             </Border>
         </Grid>
 

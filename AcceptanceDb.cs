@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -11,6 +12,8 @@ namespace BWG_WasteScraper
 {
     internal class AcceptanceDb
     {
+        public const int ReviewReasonMax = 1000;   // ตรงกับ Acceptance_DT.ReviewReason NVARCHAR(1000)
+
         private readonly string? _connString = AppSettings.ConnectionString;
 
         private SqlConnection CreateConnection()
@@ -97,15 +100,22 @@ UPDATE dbo.Acceptance_DT SET
     WasteCode=@WasteCode, WasteCodeText=@WasteCodeText, WasteName=@WasteName,
     QuantityTon=@QuantityTon, WasteDescription=@WasteDescription, Hazard=@Hazard,
     ManagementCode=@ManagementCode, ManagementCodeText=@ManagementCodeText,
-    ResponseResult=@ResponseResult, {mSet}, UpdatedAt=SYSDATETIME()
+    ResponseResult=@ResponseResult, {mSet},
+    -- อ่านไม่พบผล: คงผลเดิมไว้ทั้งชุด / พบผล: แทนที่ทั้งชุด ไม่ให้เหตุผลเก่าค้างกับผลใหม่
+    ReviewReason=CASE WHEN @ReviewResult IS NULL THEN ReviewReason ELSE @ReviewReason END,
+    ReviewedAt=CASE WHEN @ReviewResult IS NULL THEN ReviewedAt ELSE @ReviewedAt END,
+    ReviewResult=COALESCE(@ReviewResult, ReviewResult),
+    LastCheckedAt=SYSDATETIME(), UpdatedAt=SYSDATETIME()
 WHERE AcceptanceItemId=@AcceptanceItemId;
 IF @@ROWCOUNT = 0
 INSERT INTO dbo.Acceptance_DT
     (AcceptanceItemId, AcceptanceId, ItemNo, ItemStatus, WasteCode, WasteCodeText, WasteName,
-     QuantityTon, WasteDescription, Hazard, ManagementCode, ManagementCodeText, ResponseResult, {mCols})
+     QuantityTon, WasteDescription, Hazard, ManagementCode, ManagementCodeText, ResponseResult, {mCols},
+     ReviewResult, ReviewReason, ReviewedAt, LastCheckedAt)
 VALUES
     (@AcceptanceItemId, @AcceptanceId, @ItemNo, @ItemStatus, @WasteCode, @WasteCodeText, @WasteName,
-     @QuantityTon, @WasteDescription, @Hazard, @ManagementCode, @ManagementCodeText, @ResponseResult, {mVals});";
+     @QuantityTon, @WasteDescription, @Hazard, @ManagementCode, @ManagementCodeText, @ResponseResult, {mVals},
+     @ReviewResult, @ReviewReason, @ReviewedAt, SYSDATETIME());";
 
                 foreach (var it in d.Items)
                 {
@@ -128,6 +138,9 @@ VALUES
                     cmd.Parameters.AddWithValue("@ManagementCode", mgmtCode);
                     cmd.Parameters.AddWithValue("@ManagementCodeText", it.ManagementCodeText);
                     cmd.Parameters.AddWithValue("@ResponseResult", it.Response);
+                    cmd.Parameters.Add("@ReviewResult", SqlDbType.NVarChar, 50).Value = Db(NullIfBlank(it.ReviewResult));
+                    cmd.Parameters.Add("@ReviewReason", SqlDbType.NVarChar, ReviewReasonMax).Value = Db(NullIfBlank(it.ReviewReason));
+                    cmd.Parameters.Add("@ReviewedAt", SqlDbType.DateTime2).Value = Db(ParseThaiDate(it.ReviewedAt));
                     for (var m = 0; m < 12; m++)
                         cmd.Parameters.AddWithValue($"@M{m + 1:00}", Db(ParseDecimal(months.ElementAtOrDefault(m) ?? "")));
                     await cmd.ExecuteNonQueryAsync();
@@ -144,6 +157,8 @@ VALUES
 
         // ---------- helpers ----------
         private static object Db(object? v) => v ?? DBNull.Value;
+
+        private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
         private static int? ParseInt(string? s)
         {
@@ -170,9 +185,14 @@ VALUES
             ["ธ.ค."] = 12
         };
 
-        // "3 ต.ค. 2569 15:16 น." → 2026-10-03 15:16 (ลบ 543 จาก พ.ศ.)
+        // "3 ต.ค. 2569 15:16 น." หรือ "22/12/2569 15:30 น." → ค.ศ. (ลบ 543 จาก พ.ศ.)
         private static DateTime? ParseThaiDate(string? s)
         {
+            var n = Regex.Match(s ?? "", @"(\d{1,2})/(\d{1,2})/(\d{4})\s+(\d{1,2}):(\d{2})");
+            if (n.Success)
+                return new DateTime(int.Parse(n.Groups[3].Value) - 543, int.Parse(n.Groups[2].Value), int.Parse(n.Groups[1].Value),
+                                    int.Parse(n.Groups[4].Value), int.Parse(n.Groups[5].Value), 0);
+
             var m = Regex.Match(s ?? "", @"(\d{1,2})\s+(\S+)\s+(\d{4})\s+(\d{1,2}):(\d{2})");
             if (!m.Success || !ThaiMonths.TryGetValue(m.Groups[2].Value, out var month)) return null;
             return new DateTime(int.Parse(m.Groups[3].Value) - 543, month, int.Parse(m.Groups[1].Value),

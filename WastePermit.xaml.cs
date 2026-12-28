@@ -19,6 +19,7 @@ namespace BWG_WasteScraper
         private readonly string _targetUrl = "https://waste-permit.diw.go.th/login";
         string? _connString = AppSettings.ConnectionString;
         private readonly AcceptanceDb _db = new AcceptanceDb();
+        private readonly LogView _log;
 
         // โฟลเดอร์เก็บไฟล์ debug (screenshot/html) — ต้องเขียนได้โดยไม่ต้องเป็น admin
         // ห้ามใช้ path relative เพราะเมื่อติดตั้งใน Program Files จะเขียนไม่ได้ (Access denied)
@@ -42,6 +43,7 @@ namespace BWG_WasteScraper
         public WastePermit(string appUsername)
         {
             InitializeComponent();
+            _log = new LogView(TxtLogs);
             TxtWelcome.Text = $"ผู้ใช้งานแอป: {appUsername}";
             LoadRememberedWebLogin();
         }
@@ -66,13 +68,12 @@ namespace BWG_WasteScraper
             MessageBox.Show("ล้างบัญชีเว็บที่จดจำไว้เรียบร้อยแล้ว", "จดจำบัญชี",
                 MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        private void UpdateLog(string message)
+
+        // รายละเอียด error ฉบับเต็มเก็บลงไฟล์ บนจอแสดงแค่บรรทัดแรกให้อ่านง่าย
+        private static void WriteErrorDetail(string where, Exception ex)
         {
-            Dispatcher.Invoke(() =>
-            {
-                TxtLogs.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}\n");
-                LogScrollViewer.ScrollToBottom();
-            });
+            try { File.AppendAllText(OutPath("error-log.txt"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {where}\n{ex}\n\n"); }
+            catch { }
         }
 
         private void UpdateStatus(string statusText, string hexColor = "#00FF99")
@@ -101,9 +102,12 @@ namespace BWG_WasteScraper
             bool rememberWeb = ChkRememberWeb.IsChecked == true;   // อ่านค่าจาก UI ก่อนเข้า Task.Run
 
             BtnStart.IsEnabled = false;
-            TxtLogs.Clear();
+            _log.Clear();
             exportData.Clear();
-            UpdateStatus("⏳ บอทกำลังเริ่มทำงาน...", "#FFCC00");
+            UpdateStatus("⏳ กำลังเริ่มทำงาน...", "#A86400");
+
+            var startedAt = Stopwatch.StartNew();
+            int savedCount = 0, reviewedCount = 0, warnCount = 0;
 
             await Task.Run(async () =>
             {
@@ -111,15 +115,14 @@ namespace BWG_WasteScraper
                 {
                     // 🎯 สะสมชุดคำสั่ง SQL ทั้งหมด (ทั้งตาราง HD และ DT)
                     StringBuilder sqlBuilder = new StringBuilder();
-                    UpdateLog("📦 กำลังตรวจสอบความพร้อมของ Chromium Browser ...");
+                    _log.Info("กำลังเตรียมเบราว์เซอร์");
                     Microsoft.Playwright.Program.Main(new[] { "install" });
-                    UpdateLog("🚀 เริ่มต้นระบบ Playwright แบบซ่อนหน้าต่าง...");
                     const int FactorySwitchDelayMs = 10000;
                     using var playwright = await Playwright.CreateAsync();
-                    await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions { Headless = true });
+                    await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions { Headless = false });
                     var page = await browser.NewPageAsync();
                     // ---------- 1) Login ----------
-                    UpdateLog($"🌐 นำทางไปยังหน้าเว็บไซต์: {_targetUrl}");
+                    _log.Info("กำลังเข้าสู่ระบบเว็บกรมโรงงาน");
                     await page.GotoAsync(_targetUrl);
                     await page.GetByTestId("login-form").WaitForAsync(new() { Timeout = 15000 });
                     await page.GetByTestId("login-username-input").FillAsync(webUser);
@@ -128,8 +131,7 @@ namespace BWG_WasteScraper
                     await page.GetByTestId("login-submit-btn").ClickAsync();
                     var factoryCard = page.GetByTestId("select-factory-card");
                     await factoryCard.WaitForAsync(new() { Timeout = 15000 });
-                    UpdateLog("⏳ รอระบบตรวจสอบรหัสผ่านหน้าเว็บ...");
-                    UpdateLog("✅ ล็อกอินสำเร็จ!");
+                    _log.Done("เข้าสู่ระบบสำเร็จ");
 
                     // จดจำ / ลืม บัญชีเว็บ — บันทึกหลัง login เว็บสำเร็จเท่านั้น รหัสผิดจะไม่ถูกจำ
                     CredentialStore.Update(s =>
@@ -150,19 +152,16 @@ namespace BWG_WasteScraper
                     await firstRow.WaitForAsync();
 
                     var regNo = (await firstRow.Locator("[data-testid^='factory-reg-no-']").InnerTextAsync()).Trim();
-                    UpdateLog($"รายการแรก: เลขทะเบียนโรงงาน {regNo}");
 
                     // ---------- 3) กด "ดำเนินการ" ที่รายการแรก ----------
                     await firstRow.Locator("[data-testid^='btn-proceed-']").ClickAsync();
 
                     await factoryCard.WaitForAsync(new() { State = WaitForSelectorState.Detached, Timeout = 15000 });
-                    UpdateLog($"เข้าสู่หน้าถัดไป: {page.Url}");
 
                     // ---------- 4) กด "ยืนยันดำเนินการ" ----------
                     var confirmBtn = page.GetByTestId("btn-confirm");
                     await confirmBtn.WaitForAsync(new() { Timeout = 15000 });
                     await confirmBtn.ClickAsync();
-                    UpdateLog("กดยืนยันดำเนินการแล้ว");
 
                     // ---------- ฟังก์ชันจัดการ dropdown โรงงานที่หัวเว็บ ----------
                     var factoryInput = page.GetByTestId("content-header-factory-select-input");
@@ -206,13 +205,13 @@ namespace BWG_WasteScraper
 
                     // ---------- วนทุกโรงงานใน dropdown ----------
                     var (optionTexts, currentIdx) = await ReadFactoryOptionsAsync();
-                    UpdateLog($"พบโรงงานใน dropdown {optionTexts.Count} รายการ");
-                    for (var i = 0; i < optionTexts.Count; i++)
-                    UpdateLog($"[{i + 1}] {optionTexts[i]}");
+                    _log.Done($"พบโรงงาน {optionTexts.Count} แห่ง");
                     var failed = new List<string>();
                     for (var i = 0; i < optionTexts.Count; i++)
                     {
-                        UpdateLog($"\n===== โรงงาน {i + 1}/{optionTexts.Count}: {optionTexts[i]} =====");
+                        var factoryLabel = $"โรงงาน {i + 1}/{optionTexts.Count}";
+                        _log.Section(i + 1, optionTexts.Count, LogView.OneLine(optionTexts[i]));
+                        UpdateStatus($"⏳ {factoryLabel} · กำลังค้นหาคำขอ", "#A86400");
                         try
                         {
                             await RandomDelay(3000, 6000);
@@ -225,21 +224,34 @@ namespace BWG_WasteScraper
                             var m = Regex.Match(optionTexts[i], @"\d{14}");
                             var reg = m.Success ? m.Value : (i == currentIdx ? regNo : "");
 
-                            await ProcessFactoryAsync(name, reg, (i + 1).ToString("00"));
+                            await ProcessFactoryAsync(name, reg, factoryLabel);
                         }
                         catch (Exception ex)
                         {
-                            UpdateLog($"โรงงานที่ {i + 1} ผิดพลาด: {ex.Message}");
-                            failed.Add($"[{i + 1}] {optionTexts[i]}");
+                            _log.Error($"ดึงข้อมูลโรงงานนี้ไม่สำเร็จ: {LogView.FirstLine(ex.Message)}");
+                            WriteErrorDetail(LogView.OneLine(optionTexts[i]), ex);
+                            failed.Add(LogView.OneLine(optionTexts[i]));
                             try { await page.ScreenshotAsync(new() { Path = OutPath($"error-factory-{i + 1:00}.png") }); }
-                            catch (Exception shotEx) { UpdateLog($"บันทึก screenshot ไม่ได้: {shotEx.Message}"); }
+                            catch (Exception shotEx) { WriteErrorDetail("screenshot", shotEx); }
                             // ไปโรงงานถัดไปต่อ ไม่หยุดทั้งโปรแกรม
                         }
                     }
-                    UpdateLog($"\nเสร็จสิ้น สำเร็จ {optionTexts.Count - failed.Count}/{optionTexts.Count} โรงงาน");
-                    foreach (var f in failed) UpdateLog($"  ล้มเหลว: {f}");
+                    var report = new List<(string, string)>
+                    {
+                        ("บันทึกแล้ว", $"{savedCount:N0} คำขอ"),
+                        ("มีผลพิจารณา", $"{reviewedCount:N0} คำขอ"),
+                        ("โรงงานที่สำเร็จ", $"{optionTexts.Count - failed.Count}/{optionTexts.Count}"),
+                        ("ใช้เวลา", startedAt.Elapsed.ToString(@"hh\:mm\:ss")),
+                    };
+                    if (warnCount > 0) report.Add(("คำเตือนที่ควรตรวจ", $"{warnCount:N0} จุด"));
+                    foreach (var f in failed) report.Add(("ไม่สำเร็จ", f));
+                    if (failed.Count > 0) report.Add(("รายละเอียดข้อผิดพลาด", OutPath("error-log.txt")));
 
-                    async Task ProcessFactoryAsync(string operatorName, string operatorRegNo, string fileTag)
+                    var allOk = failed.Count == 0 && warnCount == 0;
+                    _log.Summary(failed.Count > 0 ? "ทำงานจบแล้ว แต่บางโรงงานไม่สำเร็จ" : allOk ? "ดึงข้อมูลเสร็จเรียบร้อย" : "ดึงข้อมูลเสร็จแล้ว มีจุดที่ควรตรวจ",
+                                 allOk, report);
+
+                    async Task ProcessFactoryAsync(string operatorName, string operatorRegNo, string factoryLabel)
                     {
                         // ---------- 5) เมนูข้าง: ผู้รับดำเนินการ > รายการขออนุญาตฯ ----------
                         var menuParent = page.GetByTestId("sidebar-nav-ko2");
@@ -262,70 +274,19 @@ namespace BWG_WasteScraper
                         await page.WaitForLoadStateAsync(LoadState.NetworkIdle);
                         await RandomDelay(500, 1000);
                         await page.WaitForTimeoutAsync(1000);   // กันเว็บ render ซ้ำหลังโหลดเสร็จ
-                        UpdateLog($"เข้าหน้ารายการขออนุญาตฯ: {page.Url}");
 
                         // ---------- 6) เลือกวันที่ ----------
                         async Task PickDateAsync(string inputTestId, string name, DateTime target)
                         {
-                            var input = page.GetByTestId(inputTestId);
-                            await input.ClickAsync();
-
-                            var popup = page.Locator(
-                                "[role='dialog'], .MuiPopover-root, .MuiPickersPopper-root, .MuiPopper-root, .react-datepicker, .rdp, [class*='calendar' i]").Last;
-
                             try
                             {
-                                await popup.WaitForAsync(new() { Timeout = 5000 });
+                                await ThaiCalendar.PickAsync(page, inputTestId, target);
                             }
-                            catch (TimeoutException)
+                            catch
                             {
-                                await input.Locator("xpath=following-sibling::div//*[name()='svg']").ClickAsync();
-                                try { await popup.WaitForAsync(new() { Timeout = 5000 }); }
-                                catch (TimeoutException)
-                                {
-                                    //await page.ScreenshotAsync(new() { Path = $"output/datepicker-{name}.png" });
-                                    await TryWriteDebugAsync($"datepicker-{name}.html", () => page.ContentAsync());
-                                    throw new Exception($"ไม่พบ popup ปฏิทิน ดู {OutPath($"datepicker-{name}.html")}");
-                                }
+                                await TryWriteDebugAsync($"datepicker-{name}.html", () => page.ContentAsync());
+                                throw;
                             }
-
-                            // ปฏิทินเปิดที่เดือนปัจจุบัน ให้เดินไปเดือนเป้าหมาย (ถอยหลังหรือไปข้างหน้าก็ได้)
-                            var now = DateTime.Now;
-                            var monthDiff = (target.Year - now.Year) * 12 + (target.Month - now.Month);
-
-                            var nextSel = "button[aria-label*='next month' i], button[aria-label*='Next' i], button[aria-label*='ถัดไป'], button[title*='next' i]";
-                            var prevSel = "button[aria-label*='previous month' i], button[aria-label*='Previous' i], button[aria-label*='ก่อนหน้า'], button[title*='previous' i]";
-
-                            if (Math.Abs(monthDiff) > 36)
-                                throw new Exception($"{name}: วันที่ {target:yyyy-MM-dd} ห่างจากเดือนปัจจุบันเกิน 36 เดือน");
-
-                            for (var m = 0; m < Math.Abs(monthDiff); m++)
-                            {
-                                var navBtn = monthDiff > 0 ? popup.Locator(nextSel).Last : popup.Locator(prevSel).First;
-                                if (await navBtn.CountAsync() == 0)
-                                {
-                                    await TryWriteDebugAsync($"datepicker-{name}.html", () => popup.EvaluateAsync<string>("e => e.outerHTML"));
-                                    throw new Exception($"หาปุ่มเปลี่ยนเดือนไม่เจอ ดู {OutPath($"datepicker-{name}.html")}");
-                                }
-                                await navBtn.ClickAsync();
-                                await page.WaitForTimeoutAsync(200);   // รอปฏิทินวาดเดือนใหม่
-                            }
-
-                            await TryWriteDebugAsync($"datepicker-{name}.html", () => popup.EvaluateAsync<string>("e => e.outerHTML"));
-                            //await page.ScreenshotAsync(new() { Path = $"output/datepicker-{name}.png" });
-
-                            // วันที่ 1-15 ใช้ตัวแรก กันชนกับวันท้ายเดือนก่อนที่ปฏิทินแสดงโชว์, วันที่ 16+ ใช้ตัวสุดท้าย
-                            var day = target.Day;
-                            var days = popup.Locator("button:not([disabled]), [role='gridcell']:not([aria-disabled='true']), td:not(.disabled)")
-                                .Filter(new() { HasTextRegex = new Regex($"^\\s*{day}\\s*$") });
-                            var dayBtn = day <= 15 ? days.First : days.Last;
-                            await dayBtn.ClickAsync();
-
-                            var ok = popup.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^(ตกลง|ยืนยัน|OK)$", RegexOptions.IgnoreCase) });
-                            if (await ok.CountAsync() > 0) await ok.First.ClickAsync();
-
-                            await Assertions.Expect(input).ToHaveValueAsync(new Regex(".+"));
-                            //UpdateLog($"เลือก{name}แล้ว: {await input.InputValueAsync()}");
                             await RandomDelay(500, 1000);
                         }
 
@@ -338,7 +299,6 @@ namespace BWG_WasteScraper
 
                         await RandomDelay(500, 1000);   // รอปฏิทินปิดสนิท ไม่ให้บังปุ่ม
                         await searchBtn.ClickAsync();
-                        UpdateLog("กดปุ่มค้นหาแล้ว");
 
                         // รอผลการค้นหา
                         await RandomDelay(1500, 2500);                          // ให้เว็บเริ่มส่งคำขอค้นหา
@@ -456,9 +416,25 @@ namespace BWG_WasteScraper
 
                                     var detail = await DetailScraper.ScrapeAsync(page);
                                     details[data.Id] = detail;
+                                    var reviewOnPage = await page.Locator("[data-testid^='processor-final-result-']").CountAsync();
                                     await _db.SaveAsync(data, detail, operatorRegNo, operatorName);
                                     done++;
-                                    UpdateLog($"[{tabName}] {done}/{total} {detail.RequestNumber} สถานะ: {detail.Status}");
+                                    savedCount++;
+                                    _log.Request(done, total, detail.RequestNumber, detail.Status, detail.Items.Select(x => x.ReviewResult).ToList());
+                                    UpdateStatus($"⏳ {factoryLabel} · {tabName} {done}/{total}", "#A86400");
+
+                                    var reviewed = detail.Items.Count(x => x.ReviewResult != "");
+                                    if (reviewed > 0) reviewedCount++;
+                                    if (reviewOnPage != reviewed)
+                                    {
+                                        warnCount++;
+                                        _log.Warn($"{detail.RequestNumber}: เว็บมีผลพิจารณา {reviewOnPage} จุด แต่อ่านได้ {reviewed} จุด กรุณาตรวจ");
+                                    }
+                                    foreach (var x in detail.Items.Where(x => x.ReviewReason.Length > AcceptanceDb.ReviewReasonMax))
+                                    {
+                                        warnCount++;
+                                        _log.Warn($"{detail.RequestNumber} {x.ItemTitle}: เหตุผลยาวเกิน {AcceptanceDb.ReviewReasonMax:N0} ตัวอักษร ถูกตัดท้าย");
+                                    }
 
                                     await page.GoBackAsync();
                                     await RestoreListAsync();
@@ -480,29 +456,30 @@ namespace BWG_WasteScraper
                         foreach (var (tabId, tabName) in tabs)
                         {
                             counts[tabId] = await ReadTabCountAsync(tabId);
-                            UpdateLog($"แท็บ {tabName}: {counts[tabId]} รายการ");
                         }
+
+                        if (counts.Values.Sum() == 0) _log.Info("ไม่พบคำขอในช่วงที่ค้นหา");
 
                         foreach (var (tabId, tabName) in tabs)
                         {
-                            if (counts[tabId] == 0)
-                            {
-                                UpdateLog($"ข้ามแท็บ {tabName} (0 รายการ)");
-                                continue;
-                            }
+                            if (counts[tabId] == 0) continue;
+                            _log.Tab(tabName, counts[tabId]);
 
                             await SelectTabAsync(tabId);
                             await ScrapeTabAsync(tabId, tabName, counts[tabId]);
                         }
                     }
 
-                    UpdateStatus("✅ สกัดและจัดเก็บข้อมูลเข้าฐานข้อมูล เรียบร้อย 100%!", "#FF10B981");
+                    if (failed.Count == 0) UpdateStatus("✅ ดึงและบันทึกข้อมูลเรียบร้อย", "#2E8B63");
+                    else UpdateStatus($"⚠️ เสร็จแล้ว แต่ไม่สำเร็จ {failed.Count} โรงงาน", "#A86400");
 
                 }
                 catch (Exception ex)
                 {
-                    UpdateLog($"❌ ขัดข้องรุนแรงระหว่างสกัดส่งออก: {ex.Message}");
-                    UpdateStatus("❌ โปรแกรมทำงานขัดข้อง", "#FF3B30");
+                    _log.Error($"หยุดทำงาน: {LogView.FirstLine(ex.Message)}");
+                    WriteErrorDetail("หยุดทำงาน", ex);
+                    _log.Info($"รายละเอียดข้อผิดพลาด: {OutPath("error-log.txt")}");
+                    UpdateStatus("❌ โปรแกรมทำงานขัดข้อง", "#C62F3B");
                 }
                 finally
                 {

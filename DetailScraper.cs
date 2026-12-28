@@ -9,7 +9,8 @@ namespace BWG_WasteScraper
     string ItemTitle, string ItemId, string Status,
     string WasteCode, string WasteName, string Quantity,
     string Description, string Hazard, string ManagementCodeText, string Response,
-    Dictionary<string, string> Monthly);
+    Dictionary<string, string> Monthly,
+    string ReviewResult = "", string ReviewReason = "", string ReviewedAt = "");   // ผลพิจารณาของกรมโรงงาน (ว่าง = ยังไม่มีผล)
 
     internal record AcceptanceDetail(
         string RequestNumber, string Factory, string RequestType, string SubmittedAt,
@@ -24,6 +25,26 @@ namespace BWG_WasteScraper
         //private static async Task<string> TextAsync(ILocator l) => (await l.InnerTextAsync()).Trim();
         private static async Task<string> TextAsync(ILocator l) =>
         await l.CountAsync() > 0 ? (await l.First.InnerTextAsync()).Trim() : "";
+
+        // ผลพิจารณาของกรมโรงงาน: ป้ายผล + วันที่ (<p> ถัดจากป้าย) + เหตุผล
+        // หาจากภายในการ์ด เพราะเลขท้าย testid (processor-final-result-{id}) อาจไม่ใช่ itemId
+        private static async Task<(string Result, string At, string Reason)> ReadReviewAsync(ILocator card)
+        {
+            const string prefix = "processor-final-result-";
+            var chip = card.Locator($"[data-testid^='{prefix}']");
+
+            // ไม่มี = ยังไม่มีผล / มากกว่า 1 = ไม่รู้ว่าเป็นผลของใคร จึงไม่บันทึก (WastePermit จะแจ้งใน log)
+            if (await chip.CountAsync() != 1) return ("", "", "");
+
+            var id = (await chip.GetAttributeAsync("data-testid") ?? "")[prefix.Length..];
+
+            // ใช้ TextContent เพื่อคงการขึ้นบรรทัดของเหตุผลไว้ตามต้นฉบับ
+            var reasons = await card.GetByTestId($"processor-final-reason-{id}").Locator("p").AllTextContentsAsync();
+
+            return (await TextAsync(chip),
+                    await TextAsync(chip.Locator("xpath=following-sibling::p[1]")),
+                    string.Join("\n", reasons).Trim());
+        }
 
         public static async Task<AcceptanceDetail> ScrapeAsync(IPage page)
         {
@@ -67,6 +88,8 @@ namespace BWG_WasteScraper
                 var rejected = await rejectInput.CountAsync() > 0 && await rejectInput.IsCheckedAsync();
                 var response = accepted ? "ตอบรับ" : rejected ? "ไม่ตอบรับ" : "ยังไม่เลือก";
 
+                var review = await ReadReviewAsync(card);
+
                 items.Add(new WasteItem(
                     ItemTitle: await TextAsync(card.Locator("h6").First),
                     ItemId: itemId,
@@ -78,7 +101,10 @@ namespace BWG_WasteScraper
                     Hazard: await FieldAsync("ความเป็นอันตราย"),
                     ManagementCodeText: await TextAsync(page.GetByTestId($"acceptance-item-management-code-{itemId}")),
                     Response: response,
-                    Monthly: monthly));
+                    Monthly: monthly,
+                    ReviewResult: review.Result,
+                    ReviewReason: review.Reason,
+                    ReviewedAt: review.At));
             }
 
             return new AcceptanceDetail(
