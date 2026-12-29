@@ -7,11 +7,12 @@ namespace BWG_WasteScraper
 {
     // รายการของเสียในคำขอที่มีผลแล้ว (จาก Acceptance_HD/DT) Result/Reason ว่างได้
     internal record ReviewedItem(string RequestNumber, int? ItemNo, string OperatorRegNo, string WasteCode, string WasteName,
-                                 decimal? Quantity, string Result, string Reason);
+                                 decimal? Quantity, string Result, string Reason, string FactoryName = "");
 
     // รายการของอีกโปรแกรม (vw_ElicenceDT)
     internal record LicenceItem(string DetailId, string RequestNumber, string EUCode, string DiwWasteName, string WasteName,
-                                decimal? Quantity, string TsdfRegNo14, string StatusList);
+                                decimal? Quantity, string TsdfRegNo14, string StatusList, string Agree, string EndDate, string YearReport,
+                                string WasteId, string IsNotLicense, string LicenseExpDate);
 
     // รหัสเหตุผล (ReasonsForDenial): เว็บใช้ ReasonNo แต่ table ปลายทางเก็บ ReasonsId ซึ่งเป็นคนละเลข เช่น 99 → 23
     internal record ReasonCode(string ReasonsId, int ReasonNo);
@@ -22,11 +23,24 @@ namespace BWG_WasteScraper
     // StatusList ใน tbCusWasteDetail ที่ต้องเปลี่ยน / ที่ควรให้คนตรวจ (Note ไม่ว่าง)
     internal record StatusPlanRow(string RequestNumber, int? ItemNo, string WasteName, string DetailId, string Old, string New, string Note);
 
+    // วันหมดอายุที่จะใส่ใน tbCusWasteDetail.EndDate และ tbWasteDataCR.LicenseExpDate / ที่ควรให้คนตรวจ (Note ไม่ว่าง)
+    internal record ExpiryPlanRow(string RequestNumber, int? ItemNo, string WasteName, string DetailId, string WasteId, string EndDate, string Note)
+    {
+        // วันเริ่ม (tbWasteDataCR.LicenseStartDate) คือ 1 ม.ค. ของปีเดียวกับวันหมดอายุ
+        public string StartDate => $"{EndDate[..4]}/01/01";
+
+        // จำนวน Waste เดิมของโรงงานที่ต่อวันให้ด้วย (ใส่หลังบันทึก)
+        public int OldWastes { get; init; }
+    }
+
+    // รายการที่โปรแกรมไม่ได้ส่งไป กอ.1 ให้คนตรวจเอง (Notes = ทุกเรื่องของรายการนั้น)
+    internal record CheckRow(ReviewedItem Item, string DetailId, List<string> Notes);
+
     // คำนวณว่าจะเพิ่มแถวไหนใน CustWasteDetail_ReasonsForDenial — คำนวณอย่างเดียว ไม่เขียนฐานข้อมูล
     internal static class DenialPlan
     {
         public const string Insert = "เพิ่ม", HasReason = "มีแล้ว", Check = "ตรวจก่อน", Skip = "ข้าม";
-        public const string Pending = "อยู่ระหว่างพิจารณา";
+        public const string Pending = "อยู่ระหว่างพิจารณา", Allowed = "อนุญาต";
         private const int OtherReasonNo = 99;   // "อื่นๆ"
 
         // "99, 22 - ข้อความ" → [99, 22] + ข้อความ / "02" → [2]
@@ -92,7 +106,7 @@ namespace BWG_WasteScraper
 
         // ผลบนเว็บ → StatusList: อนุมัติ = อนุญาต / ไม่ตอบรับ = ว่าง / นอกนั้น = ไม่อนุญาต
         public static string TargetStatus(string result) =>
-            result.StartsWith("อนุมัติ") || result.StartsWith("อนุญาต") ? "อนุญาต"
+            result.StartsWith("อนุมัติ") || result.StartsWith("อนุญาต") ? Allowed
             : result == ReviewTracking.Declined ? ""
             : "ไม่อนุญาต";
 
@@ -120,6 +134,53 @@ namespace BWG_WasteScraper
                                        : NameProblem(it, found)));
             }
             return plan;
+        }
+
+        // รายการที่อนุมัติแล้วแต่ยังไม่มีวันหมดอายุ: ใช้ 31 ธ.ค. ของ YearReport (ไม่ใช่ปีถัดไปเสมอ คำขอปลายปีมีทั้งของปีเดิมและปีถัดไป)
+        public static List<ExpiryPlanRow> BuildExpiry(IReadOnlyList<ReviewedItem> items, IReadOnlyList<LicenceItem> licences)
+        {
+            var plan = new List<ExpiryPlanRow>();
+            foreach (var (it, found, _) in Match(items, licences))
+            {
+                if (found == null || it.Result.Trim() == "" || TargetStatus(it.Result.Trim()) != Allowed) continue;
+                if (found.EndDate.Trim() != "") continue;                                        // มีคนใส่แล้ว
+                if (found.StatusList.Trim() is not ("" or Pending or Allowed)) continue;         // ค่าขัดกัน แจ้งใน BuildStatus แล้ว
+
+                var year = found.YearReport.Trim();
+                var exp = found.LicenseExpDate.Trim();
+                var note = NameProblem(it, found) is { Length: > 0 } name ? name
+                    : found.Agree.Trim() != "ยินยอม" ? $"ไม่ได้ใส่วันหมดอายุ: Agree เป็น \"{found.Agree.Trim()}\""
+                    : !IsReportYear(year, it.RequestNumber) ? $"ไม่ได้ใส่วันหมดอายุ: YearReport เป็น \"{year}\" ซึ่งไม่ใช่ปีที่ยื่นหรือปีถัดไป"
+                    : found.WasteId.Trim() == "" ? "ไม่ได้ใส่วันหมดอายุ: ไม่พบ Waste นี้ใน tbWasteDataCR"
+                    : found.IsNotLicense.Trim() == "Y" ? "ไม่ได้ใส่วันหมดอายุ: Waste ติด isNotlicense = Y"
+                    : exp != "" && !IsThaiDate(exp) ? $"ไม่ได้ใส่วันหมดอายุ: LicenseExpDate เดิมผิดรูปแบบ \"{exp}\""
+                    : "";
+                plan.Add(new(it.RequestNumber, it.ItemNo, it.WasteName, found.DetailId, found.WasteId.Trim(), $"{year}/12/31", note));
+            }
+            return plan;
+        }
+
+        // จับคู่ไม่ได้ ไม่แน่ใจ หรือค่าขัดกัน รวมทุกเรื่องของรายการเดียวกันไว้แถวเดียว
+        public static List<CheckRow> BuildChecks(IReadOnlyList<ReviewedItem> items, IEnumerable<DenialPlanRow> reasons,
+                                                 IEnumerable<StatusPlanRow> statuses, IEnumerable<ExpiryPlanRow> expiries)
+        {
+            var notes = reasons.Where(x => x.Action is Check or Skip).Select(x => (x.RequestNumber, x.ItemNo, x.WasteName, x.DetailId, x.Note))
+                .Concat(statuses.Where(x => x.Note != "").Select(x => (x.RequestNumber, x.ItemNo, x.WasteName, x.DetailId, x.Note)))
+                .Concat(expiries.Where(x => x.Note != "").Select(x => (x.RequestNumber, x.ItemNo, x.WasteName, x.DetailId, x.Note)))
+                .ToLookup(x => (x.RequestNumber, x.ItemNo, x.WasteName));
+            return items.GroupBy(x => (x.RequestNumber, x.ItemNo, x.WasteName)).Where(g => notes.Contains(g.Key))
+                .Select(g => new CheckRow(g.First(), notes[g.Key].Max(x => x.DetailId) ?? "", notes[g.Key].Select(x => x.Note).Distinct().ToList()))
+                .OrderBy(x => x.Item.RequestNumber, StringComparer.Ordinal).ThenBy(x => x.Item.ItemNo).ToList();
+        }
+
+        // วันที่ใน กอ.1 เป็นข้อความ พ.ศ. yyyy/MM/dd จึงเทียบก่อน/หลังแบบข้อความได้ ถ้ารูปแบบถูก
+        public static bool IsThaiDate(string s) => Regex.IsMatch(s, @"^2[56][0-9]{2}/(0[1-9]|1[0-2])/(0[1-9]|[12][0-9]|3[01])$");
+
+        // เลขที่คำขอขึ้นต้นด้วยเดือนและปีที่ยื่น เช่น 122569-7692
+        private static bool IsReportYear(string year, string requestNumber)
+        {
+            var m = Regex.Match(requestNumber.Trim(), "^[0-9]{2}([0-9]{4})-");
+            return m.Success && Regex.IsMatch(year, "^[0-9]{4}$") && int.Parse(year) - int.Parse(m.Groups[1].Value) is 0 or 1;
         }
 
         // จับคู่กับ กอ.1 แบบ 1 ต่อ 1 เท่านั้น ถ้าไม่แน่ชัดคืน null พร้อมสาเหตุ

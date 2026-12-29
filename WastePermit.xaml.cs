@@ -5,6 +5,7 @@ using Microsoft.Playwright;
 using System.ComponentModel;
 using System.Data;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -128,7 +129,8 @@ namespace BWG_WasteScraper
                     var settledIds = new HashSet<string>();             // ผลจบแล้ว ไม่ต้องเปิดดูอีก
                     var openIds = new HashSet<string>();                // ยังไม่มีผลสุดท้าย (ใช้นับในสรุป)
                     int resolvedCount = 0, declinedCount = 0;
-                    int reasonsSent = 0, statusesSent = 0;
+                    int reasonsSent = 0, statusesSent = 0, expiriesSent = 0;
+                    var checkFile = "";
                     if (followUp)
                     {
                         // ค้นทุกโรงงานเสมอ เพราะคำขอที่เสร็จสิ้นแล้วอาจยังไม่เคยเก็บเข้าฐาน
@@ -270,6 +272,7 @@ namespace BWG_WasteScraper
                             var sent = await SendToLicenceAsync(final: false);
                             reasonsSent += sent.Reasons;
                             statusesSent += sent.Statuses;
+                            expiriesSent += sent.Expiries;
                         }
                     }
                     if (followUp)
@@ -278,8 +281,10 @@ namespace BWG_WasteScraper
                         var sent = await SendToLicenceAsync(final: true);
                         reasonsSent += sent.Reasons;
                         statusesSent += sent.Statuses;
+                        expiriesSent += sent.Expiries;
+                        checkFile = sent.CheckFile;
                         if (!sent.Ok) warnCount++;
-                        else if (reasonsSent + statusesSent == 0) _log.Info("ไม่มีผลใหม่ที่ต้องส่งไป กอ.1");
+                        else if (reasonsSent + statusesSent + expiriesSent == 0) _log.Info("ไม่มีผลใหม่ที่ต้องส่งไป กอ.1");
                     }
 
                     var report = new List<(string, string)>
@@ -294,10 +299,12 @@ namespace BWG_WasteScraper
                         report.Insert(0, ("ได้ผลสุดท้ายเพิ่ม", $"{resolvedCount:N0} คำขอ"));
                         report.Insert(1, ("ยังต้องติดตามต่อ", $"{openIds.Count:N0} คำขอ"));
                         if (declinedCount > 0) report.Insert(2, ("ข้ามที่ไม่ตอบรับ", $"{declinedCount:N0} คำขอ"));
+                        report.Insert(2, ("ใส่วันหมดอายุ", $"{expiriesSent:N0} รายการ"));
                         report.Insert(2, ("อัปเดต StatusList", $"{statusesSent:N0} รายการ"));
                         report.Insert(2, ("ส่งเหตุผลไป กอ.1", $"{reasonsSent:N0} แถว"));
                     }
                     if (warnCount > 0) report.Add(("คำเตือนที่ควรตรวจ", $"{warnCount:N0} จุด"));
+                    if (checkFile != "") report.Add(("รายการที่ต้องตรวจเอง", checkFile));
                     foreach (var f in failed) report.Add(("ไม่สำเร็จ", f));
                     if (failed.Count > 0) report.Add(("รายละเอียดข้อผิดพลาด", OutPath("error-log.txt")));
 
@@ -594,13 +601,16 @@ namespace BWG_WasteScraper
             });
         }
 
-        // ส่งผลไป กอ.1: เพิ่มเหตุผลที่ยังไม่มี (CustWasteDetail_ReasonsForDenial) และอัปเดต StatusList (tbCusWasteDetail)
+        // ส่งผลไป กอ.1: เพิ่มเหตุผลที่ยังไม่มี (CustWasteDetail_ReasonsForDenial) อัปเดต StatusList (tbCusWasteDetail)
+        // และใส่วันหมดอายุของรายการที่อนุมัติ (tbCusWasteDetail.EndDate, tbWasteDataCR.LicenseStartDate/LicenseExpDate ทั้งตัวปัจจุบันและ Waste เดิม)
         // ผิดพลาดตรงนี้ไม่กระทบผลที่บันทึกไปแล้ว ครั้งถัดไปจะส่งส่วนที่เหลือให้เอง
         // final = ครั้งสุดท้ายของรอบ จึงแจ้งรายการที่ส่งไม่ได้ (ไม่แจ้งซ้ำทุกโรงงาน)
-        private async Task<(int Reasons, int Statuses, bool Ok)> SendToLicenceAsync(bool final)
+        private async Task<(int Reasons, int Statuses, int Expiries, bool Ok, string CheckFile)> SendToLicenceAsync(bool final)
         {
             var reasons = new List<(int Id, DenialPlanRow Row)>();
             var statuses = new List<StatusPlanRow>();
+            var expiries = new List<ExpiryPlanRow>();
+            var checkFile = "";
             var ok = true;
 
             // แยกกัน เพื่อให้ส่วนหนึ่งผิดพลาดแล้วอีกส่วนยังทำต่อ
@@ -618,7 +628,7 @@ namespace BWG_WasteScraper
             await TryAsync("ส่งผลไป กอ.1 ", async () =>
             {
                 var db = new DenialDb();
-                var (database, reasonPlan, statusPlan) = await db.BuildPlanAsync();
+                var (database, reasonPlan, statusPlan, expiryPlan, checks) = await db.BuildPlanAsync();
 
                 await TryAsync("ส่งเหตุผลไป กอ.1 ", () => db.InsertAsync(reasonPlan, reasons));
                 if (reasons.Count > 0) _log.Done($"ส่งเหตุผลไป กอ.1 แล้ว {reasons.Count:N0} แถว ({database})");
@@ -632,21 +642,32 @@ namespace BWG_WasteScraper
                     _log.Info($"{x.RequestNumber} รายการที่ {x.ItemNo} {LogView.OneLine(x.WasteName)} → {(x.New == "" ? "(ว่าง)" : x.New)}");
                 if (statuses.Count > 20) _log.Info($"... และอีก {statuses.Count - 20:N0} รายการ ดูได้ที่ {DenialDb.StatusHistoryPath}");
 
+                // ต้องทำหลัง StatusList เพราะใส่วันให้เฉพาะรายการที่เป็นอนุญาตแล้ว
+                await TryAsync("ใส่วันหมดอายุ ", () => db.UpdateExpiryAsync(expiryPlan, expiries));
+                if (expiries.Count > 0) _log.Done($"ใส่วันหมดอายุแล้ว {expiries.Count:N0} รายการ และ Waste เดิม {expiries.Sum(x => x.OldWastes):N0} ตัว ({database})");
+                foreach (var x in expiries.Take(20))
+                    _log.Info($"{x.RequestNumber} รายการที่ {x.ItemNo} {LogView.OneLine(x.WasteName)} → {x.EndDate}{(x.OldWastes > 0 ? $" (Waste เดิม {x.OldWastes:N0} ตัว)" : "")}");
+                if (expiries.Count > 20) _log.Info($"... และอีก {expiries.Count - 20:N0} รายการ ดูได้ที่ {DenialDb.ExpiryHistoryPath}");
+
                 if (!final) return;
 
                 // จับคู่ไม่ได้ ไม่แน่ใจ หรือค่าขัดกัน: ไม่เขียน แต่ต้องบอกให้คนไปตรวจเอง
-                var unsure = reasonPlan.Where(x => x.Action is DenialPlan.Check or DenialPlan.Skip).Select(x => (x.RequestNumber, x.ItemNo, x.Note))
-                    .Concat(statusPlan.Where(x => x.Note != "").Select(x => (x.RequestNumber, x.ItemNo, x.Note)))
-                    .Distinct().OrderBy(x => x.RequestNumber).ThenBy(x => x.ItemNo).ToList();
-                if (unsure.Count > 0)
+                if (checks.Count > 0)
                 {
                     ok = false;
-                    _log.Warn($"มี {unsure.Count:N0} เรื่องที่ไม่ได้ส่งไป กอ.1 กรุณาตรวจเอง");
-                    foreach (var x in unsure.Take(20)) _log.Warn($"{x.RequestNumber} รายการที่ {x.ItemNo}: {x.Note}");
-                    if (unsure.Count > 20) _log.Warn($"... และอีก {unsure.Count - 20:N0} เรื่อง");
+                    _log.Warn($"มี {checks.Count:N0} รายการที่ไม่ได้ส่งไป กอ.1 ครบ กรุณาตรวจเอง");
+                    foreach (var x in checks.Take(20)) _log.Warn($"{x.Item.RequestNumber} รายการที่ {x.Item.ItemNo}: {string.Join(" / ", x.Notes)}");
+                    if (checks.Count > 20) _log.Warn($"... และอีก {checks.Count - 20:N0} รายการ ดูได้ในไฟล์ Excel");
+                    await TryAsync("ส่งออกรายการที่ต้องตรวจเอง ", () =>
+                    {
+                        checkFile = OutPath($"need-check-{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.xlsx");
+                        try { CheckReport.Save(checkFile, database, checks); }
+                        catch { checkFile = ""; throw; }
+                        return Task.CompletedTask;
+                    });
                 }
             });
-            return (reasons.Count, statuses.Count, ok);
+            return (reasons.Count, statuses.Count, expiries.Count, ok, checkFile);
         }
 
         public async Task RandomDelay(int minDelay, int maxDelay)

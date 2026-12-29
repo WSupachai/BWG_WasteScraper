@@ -9,30 +9,33 @@ using Microsoft.Data.SqlClient;
 
 namespace BWG_WasteScraper
 {
-    // เทียบและส่งเหตุผลไปโปรแกรม กอ.1 (เหตุผล: เพิ่มแถวใหม่อย่างเดียว / StatusList: แก้เฉพาะที่ว่างหรืออยู่ระหว่างพิจารณา)
+    // เทียบและส่งเหตุผลไปโปรแกรม กอ.1 (เหตุผล: เพิ่มแถวใหม่อย่างเดียว / StatusList: แก้เฉพาะที่ว่างหรืออยู่ระหว่างพิจารณา / วันหมดอายุ: ใส่เฉพาะที่ว่าง)
     internal class DenialDb
     {
         // คำขอที่มีผลแล้วอย่างน้อย 1 รายการ (อ่านทุกรายการในคำขอ เพื่อรู้ว่ามีรายการที่ซ้ำกันจนจับคู่ไม่ได้หรือไม่)
-        private const string Requests = @"SELECT h.AcceptanceId, h.RequestNumber, h.OperatorFactoryRegNo FROM dbo.Acceptance_HD h
+        private const string Requests = @"SELECT h.AcceptanceId, h.RequestNumber, h.OperatorFactoryRegNo, h.FactoryName FROM dbo.Acceptance_HD h
 WHERE EXISTS (SELECT 1 FROM dbo.Acceptance_DT r WHERE r.AcceptanceId = h.AcceptanceId AND r.ReviewResult <> N'')";
 
-        public async Task<(string Database, List<DenialPlanRow> Reasons, List<StatusPlanRow> Statuses)> BuildPlanAsync()
+        public async Task<(string Database, List<DenialPlanRow> Reasons, List<StatusPlanRow> Statuses, List<ExpiryPlanRow> Expiries, List<CheckRow> Checks)> BuildPlanAsync()
         {
             await using var conn = new SqlConnection(AppSettings.ConnectionString);
             await conn.OpenAsync();
 
             var items = await ReadAsync(conn, $@"
-SELECT h.RequestNumber, d.ItemNo, h.OperatorFactoryRegNo, d.WasteCode, d.WasteName, d.QuantityTon, d.ReviewResult, d.ReviewReason
+SELECT h.RequestNumber, d.ItemNo, h.OperatorFactoryRegNo, d.WasteCode, d.WasteName, d.QuantityTon, d.ReviewResult, d.ReviewReason, h.FactoryName
 FROM ({Requests}) h JOIN dbo.Acceptance_DT d ON d.AcceptanceId = h.AcceptanceId
 ORDER BY h.RequestNumber, d.ItemNo;",
-                r => new ReviewedItem(Str(r, 0), r.IsDBNull(1) ? null : r.GetInt32(1), Str(r, 2), Str(r, 3), Str(r, 4), Dec(r, 5), Str(r, 6), Str(r, 7)));
+                r => new ReviewedItem(Str(r, 0), r.IsDBNull(1) ? null : r.GetInt32(1), Str(r, 2), Str(r, 3), Str(r, 4), Dec(r, 5), Str(r, 6), Str(r, 7), Str(r, 8)));
 
             // DISTINCT กัน view คืนแถวซ้ำ ซึ่งจะทำให้เข้าใจผิดว่าจับคู่ได้หลายรายการ
             var licences = await ReadAsync(conn, $@"
-SELECT DISTINCT v.CusWasteIDDetail, v.ELicenceID, v.EUCode, v.DIWWasteName, w.WasteName, v.qty, v.TSDFRegisNo14, w.StatusList
+SELECT DISTINCT v.CusWasteIDDetail, v.ELicenceID, v.EUCode, v.DIWWasteName, w.WasteName, v.qty, v.TSDFRegisNo14, w.StatusList,
+       w.Agree, w.EndDate, v.YearReport, c.WasteDataID, c.isNotlicense, c.LicenseExpDate
 FROM dbo.vw_ElicenceDT v JOIN dbo.tbCusWasteDetail w ON w.CusWasteIDDetail = v.CusWasteIDDetail
+LEFT JOIN dbo.tbWasteDataCR c ON c.WasteDataID = w.WasteID
 WHERE v.ELicenceID IN (SELECT CONVERT(varchar(50), x.RequestNumber) FROM ({Requests}) x);",
-                r => new LicenceItem(Str(r, 0), Str(r, 1), Str(r, 2), Str(r, 3), Str(r, 4), Dec(r, 5), Str(r, 6), Str(r, 7)));
+                r => new LicenceItem(Str(r, 0), Str(r, 1), Str(r, 2), Str(r, 3), Str(r, 4), Dec(r, 5), Str(r, 6), Str(r, 7),
+                                     Str(r, 8), Str(r, 9), Str(r, 10), Str(r, 11), Str(r, 12), Str(r, 13)));
 
             var codes = await ReadAsync(conn, "SELECT ReasonsId, ReasonNo FROM dbo.ReasonsForDenial WHERE ReasonNo IS NOT NULL;",
                 r => new ReasonCode(Str(r, 0).Trim(), r.GetInt32(1)));
@@ -45,8 +48,10 @@ WHERE IsDelete <> 'Y' AND CusWasteIDDetail IN (
     WHERE ELicenceID IN (SELECT CONVERT(varchar(50), x.RequestNumber) FROM ({Requests}) x));",
                 r => Str(r, 0));
 
-            return ($"{conn.Database} ({conn.DataSource})", DenialPlan.Build(items, licences, codes, existing.ToHashSet()),
-                    DenialPlan.BuildStatus(items, licences));
+            var reasons = DenialPlan.Build(items, licences, codes, existing.ToHashSet());
+            var statuses = DenialPlan.BuildStatus(items, licences);
+            var expiries = DenialPlan.BuildExpiry(items, licences);
+            return ($"{conn.Database} ({conn.DataSource})", reasons, statuses, expiries, DenialPlan.BuildChecks(items, reasons, statuses, expiries));
         }
 
         // บันทึกเฉพาะแถว "เพิ่ม" ทีละรายการของเสีย และตรวจซ้ำก่อนเขียนว่ายังไม่มีใครใส่เหตุผล
@@ -104,11 +109,105 @@ WHERE CusWasteIDDetail = @Detail AND LTRIM(RTRIM(ISNULL(StatusList, ''))) = @Old
             }
         }
 
+        // ใส่ EndDate ของรายการ และ LicenseStartDate/LicenseExpDate ของ Waste ทั้งตัวปัจจุบันและ Waste เดิม พร้อมกัน ถ้าพลาดอันหนึ่งยกเลิกทั้งหมด
+        // ไม่แตะ ApproveDate ฟอร์ม กอ.1 จึงอาจล้างวันเริ่มเมื่อมีคนกดบันทึก
+        // ตรวจซ้ำก่อนเขียน เผื่อมีคนแก้ไปก่อน หรือ StatusList ยังไม่ได้เป็นอนุญาต
+        public async Task UpdateExpiryAsync(IEnumerable<ExpiryPlanRow> plan, List<ExpiryPlanRow> saved)
+        {
+            await using var conn = new SqlConnection(AppSettings.ConnectionString);
+            await conn.OpenAsync();
+            foreach (var row in plan.Where(x => x.Note == ""))
+            {
+                var oldIds = await FindOldWastesAsync(conn, row);   // ค้นนอก transaction เพราะใช้เวลาราว 1 วินาที
+
+                await using var tx = (SqlTransaction)await conn.BeginTransactionAsync();
+                await using var detail = new SqlCommand(@"
+UPDATE dbo.tbCusWasteDetail SET EndDate = @End
+WHERE CusWasteIDDetail = @Detail AND WasteID = @Waste AND ISNULL(EndDate, '') = '' AND StatusList = @Allowed AND Agree = N'ยินยอม';", conn, tx);
+                detail.Parameters.Add("@Detail", SqlDbType.VarChar, 50).Value = row.DetailId;
+                detail.Parameters.Add("@Waste", SqlDbType.VarChar, 50).Value = row.WasteId;
+                detail.Parameters.Add("@End", SqlDbType.VarChar, 10).Value = row.EndDate;
+                detail.Parameters.Add("@Allowed", SqlDbType.NVarChar, 32).Value = DenialPlan.Allowed;
+                if (await detail.ExecuteNonQueryAsync() != 1) continue;
+
+                if (await RenewWasteAsync(conn, tx, row.WasteId, row) is not { } main) continue;
+                var others = new List<WasteDates>();
+                foreach (var id in oldIds)
+                    if (await RenewWasteAsync(conn, tx, id, row) is { Changed: true } other) others.Add(other);
+                await tx.CommitAsync();
+
+                saved.Add(row with { OldWastes = others.Count });
+                var database = $"{conn.Database} ({conn.DataSource})";
+                AppendHistory(ExpiryHistoryPath, "Time,Database,CusWasteIDDetail,NewEndDate,WasteDataID,OldLicenseExpDate,NewLicenseExpDate,RequestNumber",
+                              new[] { $"{HistoryTime()},{database},{row.DetailId},{row.EndDate},{row.WasteId},{main.OldExp},{main.NewExp},{row.RequestNumber}" });
+                // วันเดิมของ Waste ทุกตัวที่ถูกแก้ ทั้งตัวปัจจุบัน (Current) และ Waste เดิม (Old)
+                AppendHistory(WasteHistoryPath, "Time,Database,Kind,WasteDataID,OldLicenseStartDate,NewLicenseStartDate,OldLicenseExpDate,NewLicenseExpDate,CusWasteIDDetail,RequestNumber",
+                              others.Prepend(main).Where(x => x.Changed).Select(x =>
+                                  $"{HistoryTime()},{database},{(x == main ? "Current" : "Old")},{x.WasteId},{x.OldStart},{x.NewStart},{x.OldExp},{x.NewExp},{row.DetailId},{row.RequestNumber}"));
+            }
+        }
+
+        private record WasteDates(string WasteId, string OldStart, string NewStart, string OldExp, string NewExp)
+        {
+            public bool Changed => OldStart != NewStart || OldExp != NewExp;
+        }
+
+        // Waste เดิมของโรงงานเดียวกันที่ชื่อ EUCode วิธีกำจัด และผู้รับดำเนินการตรงกัน ปีไม่เกิน YearReport
+        // เงื่อนไขเดียวกับ checkBoxYearReport ในฟอร์ม กอ.1 (ไม่ดูลูกค้า) แต่ข้ามถ้าไม่มีเลขทะเบียนโรงงาน เพราะจะไปโดนโรงงานอื่น
+        private static async Task<List<string>> FindOldWastesAsync(SqlConnection conn, ExpiryPlanRow row)
+        {
+            await using var cmd = new SqlCommand(@"
+DECLARE @Reg varchar(50);
+SELECT @Reg = LTRIM(RTRIM(RegisterNo14)) FROM dbo.vw_WasteDataCRSearch WHERE WasteDataID = @Waste;
+SELECT DISTINCT o.WasteDataID
+FROM dbo.tbCusWasteDetail w JOIN dbo.vw_WasteDataCRSearch o
+  ON o.WasteName = w.WasteName AND ISNULL(o.EUCode1, '') + ISNULL(o.EUCode2, '') + ISNULL(o.EUCode3, '') = w.EUCode
+ AND o.TreatmentID = w.treatmentID AND o.TSDFID = w.TSDFID
+WHERE w.CusWasteIDDetail = @Detail AND @Reg <> '' AND o.RegisterNo14 = @Reg AND o.WasteYears <= @Year AND o.WasteDataID <> @Waste
+OPTION (RECOMPILE);", conn) { CommandTimeout = 120 };
+            cmd.Parameters.Add("@Detail", SqlDbType.VarChar, 50).Value = row.DetailId;
+            cmd.Parameters.Add("@Waste", SqlDbType.VarChar, 50).Value = row.WasteId;
+            cmd.Parameters.Add("@Year", SqlDbType.VarChar, 4).Value = row.EndDate[..4];
+            var ids = new List<string>();
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) ids.Add(r.GetString(0));
+            return ids;
+        }
+
+        // ใส่วันเริ่มและวันหมดอายุเฉพาะ Waste ที่ว่างหรือหมดอายุก่อน ถ้าวันหมดอายุตรงกันอยู่แล้ว เติมเฉพาะวันเริ่มที่ว่าง
+        // คืน null ถ้าใช้ Waste นี้ไม่ได้ (ไม่พบ ติด isNotlicense หรือวันหมดอายุเดิมผิดรูปแบบ)
+        private static async Task<WasteDates?> RenewWasteAsync(SqlConnection conn, SqlTransaction tx, string wasteId, ExpiryPlanRow row)
+        {
+            string exp, start;
+            await using (var read = new SqlCommand(@"
+SELECT ISNULL(LicenseExpDate, ''), ISNULL(LicenseStartDate, '') FROM dbo.tbWasteDataCR WITH (UPDLOCK)
+WHERE WasteDataID = @Waste AND ISNULL(isNotlicense, '') <> 'Y';", conn, tx))
+            {
+                read.Parameters.Add("@Waste", SqlDbType.VarChar, 50).Value = wasteId;
+                await using var r = await read.ExecuteReaderAsync();
+                if (!await r.ReadAsync()) return null;
+                (exp, start) = (r.GetString(0).Trim(), r.GetString(1).Trim());
+            }
+            if (exp != "" && !DenialPlan.IsThaiDate(exp)) return null;
+
+            var order = string.CompareOrdinal(exp, row.EndDate);
+            if (order > 0 || (order == 0 && start != "")) return new(wasteId, start, start, exp, exp);
+
+            await using var update = new SqlCommand("UPDATE dbo.tbWasteDataCR SET LicenseStartDate = @Start, LicenseExpDate = @End WHERE WasteDataID = @Waste;", conn, tx);
+            update.Parameters.Add("@Waste", SqlDbType.VarChar, 50).Value = wasteId;
+            update.Parameters.Add("@Start", SqlDbType.VarChar, 10).Value = row.StartDate;
+            update.Parameters.Add("@End", SqlDbType.VarChar, 10).Value = row.EndDate;
+            await update.ExecuteNonQueryAsync();
+            return new(wasteId, start, row.StartDate, exp, row.EndDate);
+        }
+
         // table ปลายทางไม่มีคอลัมน์บอกว่าใครเพิ่ม จึงเก็บ ID ที่โปรแกรมเพิ่มไว้ เผื่อต้องย้อนกลับ
         private static readonly string OutputDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BWG", "BWG_WasteScraper", "output");
         public static readonly string HistoryPath = Path.Combine(OutputDir, "denial-history.csv");
         public static readonly string StatusHistoryPath = Path.Combine(OutputDir, "status-history.csv");
+        public static readonly string ExpiryHistoryPath = Path.Combine(OutputDir, "expiry-history.csv");
+        public static readonly string WasteHistoryPath = Path.Combine(OutputDir, "waste-history.csv");
 
         private static string HistoryTime() => DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
 
