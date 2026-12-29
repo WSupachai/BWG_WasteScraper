@@ -10,7 +10,8 @@ namespace BWG_WasteScraper
                                  decimal? Quantity, string Result, string Reason);
 
     // รายการของอีกโปรแกรม (vw_ElicenceDT)
-    internal record LicenceItem(string DetailId, string RequestNumber, string EUCode, string DiwWasteName, decimal? Quantity, string TsdfRegNo14, string StatusList);
+    internal record LicenceItem(string DetailId, string RequestNumber, string EUCode, string DiwWasteName, string WasteName,
+                                decimal? Quantity, string TsdfRegNo14, string StatusList);
 
     // รหัสเหตุผล (ReasonsForDenial): เว็บใช้ ReasonNo แต่ table ปลายทางเก็บ ReasonsId ซึ่งเป็นคนละเลข เช่น 99 → 23
     internal record ReasonCode(string ReasonsId, int ReasonNo);
@@ -26,7 +27,6 @@ namespace BWG_WasteScraper
     {
         public const string Insert = "เพิ่ม", HasReason = "มีแล้ว", Check = "ตรวจก่อน", Skip = "ข้าม";
         public const string Pending = "อยู่ระหว่างพิจารณา";
-        private const string BlankName = "DIWWasteName ว่าง จับคู่ได้จากรหัสของเสีย ปริมาณ และผู้รับดำเนินการเท่านั้น";
         private const int OtherReasonNo = 99;   // "อื่นๆ"
 
         // "99, 22 - ข้อความ" → [99, 22] + ข้อความ / "02" → [2]
@@ -58,7 +58,7 @@ namespace BWG_WasteScraper
                 }
 
                 var detailId = found.DetailId;
-                var noName = found.DiwWasteName.Trim() == "";   // จับคู่โดยไม่มีชื่อให้เทียบ ต้องให้คนตรวจ
+                var nameProblem = NameProblem(it, found);   // ชื่อไม่ตรง ต้องให้คนตรวจ
 
                 // มีเหตุผลอยู่แล้ว = มีคนจัดการแล้ว ไม่เขียนทับและไม่เพิ่มต่อ
                 if (existingDetails.Contains(detailId))
@@ -84,8 +84,7 @@ namespace BWG_WasteScraper
 
                 var remarkNo = nos.Contains(OtherReasonNo) ? OtherReasonNo : nos[0];   // ข้อความมีชุดเดียว ใส่แถวเดียว
                 for (var k = 0; k < nos.Count; k++)
-                    plan.Add(Line(noName ? Check : Insert,
-                                  noName ? BlankName : "",
+                    plan.Add(Line(nameProblem != "" ? Check : Insert, nameProblem,
                                   codeByNo[nos[k]].ReasonsId, nos[k] == remarkNo ? text : "", k + 1, detailId));
             }
             return plan;
@@ -118,7 +117,7 @@ namespace BWG_WasteScraper
                 var current = found.StatusList.Trim();
                 if (current == target) continue;
                 plan.Add(Line(current, current != "" && current != Pending ? $"StatusList เป็น \"{current}\" แต่ผลบนเว็บคือ \"{result}\""
-                                       : found.DiwWasteName.Trim() == "" ? BlankName : ""));
+                                       : NameProblem(it, found)));
             }
             return plan;
         }
@@ -139,15 +138,25 @@ namespace BWG_WasteScraper
             }
         }
 
-        // ชื่อต้องตรงกัน ยกเว้นฝั่ง กอ.1 ไม่ได้กรอกชื่อไว้ จึงเทียบเฉพาะรหัสของเสีย ปริมาณ และผู้รับดำเนินการ
+        // เทียบชื่อกับ DIWWasteName ก่อน ถ้าว่างให้ดูจาก WasteName
+        // ถ้า DIWWasteName ว่างและ WasteName ก็ไม่ตรง ยังคืนรายการที่รหัสของเสีย ปริมาณ และผู้รับดำเนินการตรงกัน ให้คนตรวจ (NameProblem)
         private static List<LicenceItem> FindMatches(ReviewedItem it, List<LicenceItem> request)
         {
             var same = request.Where(l => it.WasteCode.Trim() == l.EUCode.Trim()
                                        && it.Quantity == l.Quantity
                                        && (it.OperatorRegNo.Trim() == "" || it.OperatorRegNo.Trim() == l.TsdfRegNo14.Trim())).ToList();
             var named = same.Where(l => Normalize(it.WasteName) == Normalize(l.DiwWasteName)).ToList();
-            return named.Count > 0 ? named : same.Where(l => l.DiwWasteName.Trim() == "").ToList();
+            if (named.Count > 0) return named;
+
+            var noDiwName = same.Where(l => l.DiwWasteName.Trim() == "").ToList();
+            var byWasteName = noDiwName.Where(l => Normalize(it.WasteName) == Normalize(l.WasteName)).ToList();
+            return byWasteName.Count > 0 ? byWasteName : noDiwName;
         }
+
+        private static string NameProblem(ReviewedItem it, LicenceItem found) =>
+            found.DiwWasteName.Trim() != "" || Normalize(it.WasteName) == Normalize(found.WasteName) ? ""
+            : found.WasteName.Trim() == "" ? "DIWWasteName และ WasteName ว่าง เทียบชื่อไม่ได้"
+            : $"DIWWasteName ว่าง และ WasteName \"{LogView.OneLine(found.WasteName)}\" ไม่ตรงกับชื่อบนเว็บ \"{LogView.OneLine(it.WasteName)}\"";
 
         private static string Normalize(string s) => Regex.Replace(s, @"\s+", " ").Trim().ToUpperInvariant();
     }

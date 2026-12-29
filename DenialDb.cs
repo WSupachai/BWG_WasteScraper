@@ -29,10 +29,10 @@ ORDER BY h.RequestNumber, d.ItemNo;",
 
             // DISTINCT กัน view คืนแถวซ้ำ ซึ่งจะทำให้เข้าใจผิดว่าจับคู่ได้หลายรายการ
             var licences = await ReadAsync(conn, $@"
-SELECT DISTINCT v.CusWasteIDDetail, v.ELicenceID, v.EUCode, v.DIWWasteName, v.qty, v.TSDFRegisNo14, w.StatusList
+SELECT DISTINCT v.CusWasteIDDetail, v.ELicenceID, v.EUCode, v.DIWWasteName, w.WasteName, v.qty, v.TSDFRegisNo14, w.StatusList
 FROM dbo.vw_ElicenceDT v JOIN dbo.tbCusWasteDetail w ON w.CusWasteIDDetail = v.CusWasteIDDetail
 WHERE v.ELicenceID IN (SELECT CONVERT(varchar(50), x.RequestNumber) FROM ({Requests}) x);",
-                r => new LicenceItem(Str(r, 0), Str(r, 1), Str(r, 2), Str(r, 3), Dec(r, 4), Str(r, 5), Str(r, 6)));
+                r => new LicenceItem(Str(r, 0), Str(r, 1), Str(r, 2), Str(r, 3), Str(r, 4), Dec(r, 5), Str(r, 6), Str(r, 7)));
 
             var codes = await ReadAsync(conn, "SELECT ReasonsId, ReasonNo FROM dbo.ReasonsForDenial WHERE ReasonNo IS NOT NULL;",
                 r => new ReasonCode(Str(r, 0).Trim(), r.GetInt32(1)));
