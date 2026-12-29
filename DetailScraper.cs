@@ -88,12 +88,17 @@ namespace BWG_WasteScraper
                 var rejected = await rejectInput.CountAsync() > 0 && await rejectInput.IsCheckedAsync();
                 var response = accepted ? "ตอบรับ" : rejected ? "ไม่ตอบรับ" : "ยังไม่เลือก";
 
+                var status = await TextAsync(page.GetByTestId($"acceptance-item-status-{itemId}"));
+
                 var review = await ReadReviewAsync(card);
+                // รายการที่ไม่ตอบรับไม่ถูกส่งพิจารณา จึงไม่มีป้ายผล ให้เก็บ "ไม่ตอบรับ" เป็นผลแทน
+                // ใช้สถานะที่เว็บบันทึกแล้วเท่านั้น ไม่ใช้ปุ่มเลือก (response) เพราะยังเปลี่ยนได้ก่อนกดส่ง
+                if (review.Result == "" && status == ReviewTracking.Declined) review.Result = ReviewTracking.Declined;
 
                 items.Add(new WasteItem(
                     ItemTitle: await TextAsync(card.Locator("h6").First),
                     ItemId: itemId,
-                    Status: await TextAsync(page.GetByTestId($"acceptance-item-status-{itemId}")),
+                    Status: status,
                     WasteCode: await FieldAsync("รหัสประเภทหรือชนิด"),
                     WasteName: await FieldAsync("ชื่อสิ่งปฏิกูลหรือวัสดุที่ไม่ใช้แล้ว"),
                     Quantity: await FieldAsync("ปริมาณรับจัดการ (ตัน)"),

@@ -371,20 +371,27 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
-            <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                <TextBlock x:Name="TxtStatus" Text="🟢 ระบบพร้อมทำงาน..."
+            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                <TextBlock x:Name="TxtStatus" TextWrapping="Wrap" Text="🟢 ระบบพร้อมทำงาน..."
                            Foreground="{StaticResource SuccessBrush}" FontSize="15" FontWeight="Bold"/>
             </StackPanel>
 
             <Button Grid.Column="1" x:Name="BtnStart" Content="🚀 เริ่มกวาดข้อมูลคำขอ"
-                    Width="200" Height="48" FontSize="15" FontWeight="Bold"
-                    Click="BtnStart_Click" Margin="0,0,12,0"
+                    Width="190" Height="48" FontSize="15" FontWeight="Bold"
+                    Click="BtnStart_Click" Margin="0,0,10,0"
                     Style="{StaticResource PrimaryButton}"/>
 
-            <Button Grid.Column="2" x:Name="BtnExportExcel" Content="📊 รายงาน"
-                    Width="200" Height="48" FontSize="15" FontWeight="Bold"
+            <Button Grid.Column="2" x:Name="BtnFollowUp" Content="🔎 ติดตามผล"
+                    Width="140" Height="48" FontSize="15" FontWeight="Bold"
+                    Click="BtnFollowUp_Click" Margin="0,0,10,0"
+                    ToolTip="เก็บผลของคำขอที่ดำเนินการเสร็จสิ้นแล้ว ตั้งแต่วันเริ่มติดตามใน config.json แล้วส่งเหตุผลไป กอ.1"
+                    Style="{StaticResource AccentButton}"/>
+
+            <Button Grid.Column="3" x:Name="BtnExportExcel" Content="📊 รายงาน"
+                    Width="130" Height="48" FontSize="15" FontWeight="Bold"
                     Click="BtnExportExcel_Click"
                     Style="{StaticResource AccentButton}"/>
         </Grid>

@@ -96,12 +96,20 @@ namespace BWG_WasteScraper
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+            await RunAsync(dateFrom, dateTo, followUp: false);
+        }
 
+        // ติดตามผล: หาคำขอที่ยังไม่มีผลสุดท้ายจากฐานข้อมูลเอง ไม่ใช้ช่วงวันที่บนหน้าจอ
+        private async void BtnFollowUp_Click(object sender, RoutedEventArgs e) =>
+            await RunAsync(null, null, followUp: true);
+
+        private async Task RunAsync(DateTime? searchFrom, DateTime? searchTo, bool followUp)
+        {
             string webUser = TxtWebUsername.Text.Trim();
             string webPass = TxtWebPassword.Password.Trim();
             bool rememberWeb = ChkRememberWeb.IsChecked == true;   // อ่านค่าจาก UI ก่อนเข้า Task.Run
 
-            BtnStart.IsEnabled = false;
+            BtnStart.IsEnabled = BtnFollowUp.IsEnabled = false;
             _log.Clear();
             exportData.Clear();
             UpdateStatus("⏳ กำลังเริ่มทำงาน...", "#A86400");
@@ -115,6 +123,26 @@ namespace BWG_WasteScraper
                 {
                     // 🎯 สะสมชุดคำสั่ง SQL ทั้งหมด (ทั้งตาราง HD และ DT)
                     StringBuilder sqlBuilder = new StringBuilder();
+
+                    // ---------- โหมดติดตามผล: หาคำขอที่ยังรอผล ----------
+                    var settledIds = new HashSet<string>();             // ผลจบแล้ว ไม่ต้องเปิดดูอีก
+                    var openIds = new HashSet<string>();                // ยังไม่มีผลสุดท้าย (ใช้นับในสรุป)
+                    int resolvedCount = 0, declinedCount = 0;
+                    int reasonsSent = 0, statusesSent = 0;
+                    if (followUp)
+                    {
+                        // ค้นทุกโรงงานเสมอ เพราะคำขอที่เสร็จสิ้นแล้วอาจยังไม่เคยเก็บเข้าฐาน
+                        searchFrom = ReviewTracking.StartDate(AppSettings.GetValue("FollowUpFrom"));
+                        searchTo = DateTime.Today;
+                        _log.Info($"ติดตามคำขอที่ยื่นตั้งแต่ {ThaiCalendar.ThaiDate(searchFrom.Value)}");
+                        foreach (var t in await _db.LoadTrackedAsync())
+                        {
+                            if (t.Settled) settledIds.Add(t.AcceptanceId.ToString());
+                            else if (t.SubmittedAt >= searchFrom) openIds.Add(t.AcceptanceId.ToString());
+                        }
+                        _log.Done($"มีคำขอเดิมที่รอผลพิจารณา {openIds.Count:N0} คำขอ");
+                    }
+
                     _log.Info("กำลังเตรียมเบราว์เซอร์");
                     Microsoft.Playwright.Program.Main(new[] { "install" });
                     const int FactorySwitchDelayMs = 10000;
@@ -224,7 +252,7 @@ namespace BWG_WasteScraper
                             var m = Regex.Match(optionTexts[i], @"\d{14}");
                             var reg = m.Success ? m.Value : (i == currentIdx ? regNo : "");
 
-                            await ProcessFactoryAsync(name, reg, factoryLabel);
+                            await ProcessFactoryAsync(name, reg, factoryLabel, searchFrom, searchTo);
                         }
                         catch (Exception ex)
                         {
@@ -235,7 +263,25 @@ namespace BWG_WasteScraper
                             catch (Exception shotEx) { WriteErrorDetail("screenshot", shotEx); }
                             // ไปโรงงานถัดไปต่อ ไม่หยุดทั้งโปรแกรม
                         }
+
+                        // ส่งทันทีที่จบแต่ละโรงงาน ปิดโปรแกรมกลางคันก็ไม่ต้องรอรอบหน้า
+                        if (followUp)
+                        {
+                            var sent = await SendToLicenceAsync(final: false);
+                            reasonsSent += sent.Reasons;
+                            statusesSent += sent.Statuses;
+                        }
                     }
+                    if (followUp)
+                    {
+                        // ส่งอีกครั้งเผื่อโรงงานไหนส่งไม่สำเร็จ แล้วค่อยแจ้งรายการที่ต้องใส่เองทีเดียวตอนจบ
+                        var sent = await SendToLicenceAsync(final: true);
+                        reasonsSent += sent.Reasons;
+                        statusesSent += sent.Statuses;
+                        if (!sent.Ok) warnCount++;
+                        else if (reasonsSent + statusesSent == 0) _log.Info("ไม่มีผลใหม่ที่ต้องส่งไป กอ.1");
+                    }
+
                     var report = new List<(string, string)>
                     {
                         ("บันทึกแล้ว", $"{savedCount:N0} คำขอ"),
@@ -243,6 +289,14 @@ namespace BWG_WasteScraper
                         ("โรงงานที่สำเร็จ", $"{optionTexts.Count - failed.Count}/{optionTexts.Count}"),
                         ("ใช้เวลา", startedAt.Elapsed.ToString(@"hh\:mm\:ss")),
                     };
+                    if (followUp)
+                    {
+                        report.Insert(0, ("ได้ผลสุดท้ายเพิ่ม", $"{resolvedCount:N0} คำขอ"));
+                        report.Insert(1, ("ยังต้องติดตามต่อ", $"{openIds.Count:N0} คำขอ"));
+                        if (declinedCount > 0) report.Insert(2, ("ข้ามที่ไม่ตอบรับ", $"{declinedCount:N0} คำขอ"));
+                        report.Insert(2, ("อัปเดต StatusList", $"{statusesSent:N0} รายการ"));
+                        report.Insert(2, ("ส่งเหตุผลไป กอ.1", $"{reasonsSent:N0} แถว"));
+                    }
                     if (warnCount > 0) report.Add(("คำเตือนที่ควรตรวจ", $"{warnCount:N0} จุด"));
                     foreach (var f in failed) report.Add(("ไม่สำเร็จ", f));
                     if (failed.Count > 0) report.Add(("รายละเอียดข้อผิดพลาด", OutPath("error-log.txt")));
@@ -251,7 +305,7 @@ namespace BWG_WasteScraper
                     _log.Summary(failed.Count > 0 ? "ทำงานจบแล้ว แต่บางโรงงานไม่สำเร็จ" : allOk ? "ดึงข้อมูลเสร็จเรียบร้อย" : "ดึงข้อมูลเสร็จแล้ว มีจุดที่ควรตรวจ",
                                  allOk, report);
 
-                    async Task ProcessFactoryAsync(string operatorName, string operatorRegNo, string factoryLabel)
+                    async Task ProcessFactoryAsync(string operatorName, string operatorRegNo, string factoryLabel, DateTime? dateFrom, DateTime? dateTo)
                     {
                         // ---------- 5) เมนูข้าง: ผู้รับดำเนินการ > รายการขออนุญาตฯ ----------
                         var menuParent = page.GetByTestId("sidebar-nav-ko2");
@@ -321,6 +375,8 @@ namespace BWG_WasteScraper
                             ("acceptance-tab-pending-review", "อยู่ระหว่างพิจารณา"),
                             ("acceptance-tab-completed",      "ดำเนินการเสร็จสิ้น"),
                         };
+                        // ติดตามผลดูเฉพาะที่เสร็จสิ้นแล้ว คำขอที่ยังรออยู่ยังไม่มีผลให้เก็บ
+                        if (followUp) tabs = tabs[^1..];
 
                         async Task SelectTabAsync(string tabTestId)
                         {
@@ -366,9 +422,35 @@ namespace BWG_WasteScraper
                             var grid = page.GetByTestId("acceptance-list-table");
                             var rows = grid.Locator("div[role='row'][data-id]");
                             var done = 0;
+                            var headingShown = false;
                             var pageNo = 1;
                             var results = new List<AcceptanceRow>();
                             var details = new Dictionary<string, AcceptanceDetail>();
+
+                            // ย้อนกลับแล้วเว็บอาจเด้งไปหน้า 1 ซึ่งแสดงปุ่มเฉพาะหน้าใกล้ ๆ
+                            // ถ้ายังไม่มีปุ่มหน้าที่ต้องการ ให้กดหน้าที่ใกล้ที่สุดไปเรื่อย ๆ จนถึง
+                            async Task GoToPageAsync(int target)
+                            {
+                                const string prefix = "pagination-page-";
+                                var buttons = page.Locator($"[data-testid^='{prefix}']");
+                                while (true)
+                                {
+                                    var cur = int.Parse(await page
+                                        .Locator($"[data-testid^='{prefix}'][aria-current='page']").InnerTextAsync());
+                                    if (cur == target) return;
+
+                                    var ids = await buttons.EvaluateAllAsync<string[]>("els => els.map(e => e.dataset.testid)");
+                                    var nearest = ids.Select(x => int.TryParse(x[prefix.Length..], out var n) ? n : cur)
+                                                     .Append(cur).MinBy(n => Math.Abs(n - target));
+                                    if (Math.Abs(nearest - target) >= Math.Abs(cur - target))
+                                        throw new InvalidOperationException($"ไปหน้า {target} ของตารางไม่ได้ (อยู่หน้า {cur})");
+
+                                    var button = page.GetByTestId($"{prefix}{nearest}");
+                                    await button.ClickAsync();
+                                    await Assertions.Expect(button).ToHaveAttributeAsync("aria-current", "page", new() { Timeout = 15000 });
+                                    await RandomDelay(800, 1500);
+                                }
+                            }
 
                             async Task RestoreListAsync()
                             {
@@ -386,13 +468,8 @@ namespace BWG_WasteScraper
 
                                 await SelectTabAsync(tabTestId);
 
-                                var cur = int.Parse(await page
-                                    .Locator("[data-testid^='pagination-page-'][aria-current='page']").InnerTextAsync());
-                                if (cur != pageNo)
-                                {
-                                    await page.GetByTestId($"pagination-page-{pageNo}").ClickAsync();
-                                    await RandomDelay(800, 1500);
-                                }
+                                if (done >= total) return;   // แท็บนี้ครบแล้ว ไม่ต้องกลับไปหน้าเดิม
+                                await GoToPageAsync(pageNo);
                                 await rows.First.WaitForAsync();
                             }
 
@@ -405,6 +482,30 @@ namespace BWG_WasteScraper
                                 for (var i = 0; i < rowCount && done < total; i++)
                                 {
                                     var row = rows.Nth(i);
+                                    var rowId = await row.GetAttributeAsync("data-id") ?? "";
+                                    // ไม่ตอบรับ = ไม่มีผลพิจารณาตามมา เก็บสถานะและวันที่จากตารางก็พอ ไม่ต้องเปิด
+                                    if (followUp)
+                                    {
+                                        var statusCell = await row.Locator("[data-field='acceptanceStatus']").InnerTextAsync();
+                                        if (ReviewTracking.IsDeclinedRow(statusCell))
+                                        {
+                                            await _db.SaveDeclinedAsync(rowId, statusCell);
+                                            done++;
+                                            declinedCount++;
+                                            openIds.Remove(rowId);
+                                            continue;
+                                        }
+                                    }
+                                    if (settledIds.Contains(rowId))   // มีเฉพาะโหมดติดตามผล
+                                    {
+                                        done++;
+                                        continue;
+                                    }
+                                    if (!headingShown)
+                                    {
+                                        _log.Tab(tabName, total);
+                                        headingShown = true;
+                                    }
                                     var data = await ReadRowAsync(row);
                                     results.Add(data);
 
@@ -423,8 +524,14 @@ namespace BWG_WasteScraper
                                     _log.Request(done, total, detail.RequestNumber, detail.Status, detail.Items.Select(x => x.ReviewResult).ToList());
                                     UpdateStatus($"⏳ {factoryLabel} · {tabName} {done}/{total}", "#A86400");
 
-                                    var reviewed = detail.Items.Count(x => x.ReviewResult != "");
+                                    var reviewed = detail.Items.Count(x => x.ReviewResult != "" && x.ReviewResult != ReviewTracking.Declined);   // นับเฉพาะผลจากกรมฯ
                                     if (reviewed > 0) reviewedCount++;
+                                    if (ReviewTracking.IsSettled(detail))
+                                    {
+                                        resolvedCount++;
+                                        openIds.Remove(rowId);
+                                    }
+                                    else openIds.Add(rowId);
                                     if (reviewOnPage != reviewed)
                                     {
                                         warnCount++;
@@ -458,13 +565,11 @@ namespace BWG_WasteScraper
                             counts[tabId] = await ReadTabCountAsync(tabId);
                         }
 
-                        if (counts.Values.Sum() == 0) _log.Info("ไม่พบคำขอในช่วงที่ค้นหา");
+                        if (counts.Values.Sum() == 0) _log.Info(followUp ? "ยังไม่มีคำขอที่ดำเนินการเสร็จสิ้น" : "ไม่พบคำขอในช่วงที่ค้นหา");
 
                         foreach (var (tabId, tabName) in tabs)
                         {
                             if (counts[tabId] == 0) continue;
-                            _log.Tab(tabName, counts[tabId]);
-
                             await SelectTabAsync(tabId);
                             await ScrapeTabAsync(tabId, tabName, counts[tabId]);
                         }
@@ -483,10 +588,65 @@ namespace BWG_WasteScraper
                 }
                 finally
                 {
-                    Dispatcher.Invoke(() => BtnStart.IsEnabled = true);
+                    Dispatcher.Invoke(() => BtnStart.IsEnabled = BtnFollowUp.IsEnabled = true);
                 }
 
             });
+        }
+
+        // ส่งผลไป กอ.1: เพิ่มเหตุผลที่ยังไม่มี (CustWasteDetail_ReasonsForDenial) และอัปเดต StatusList (tbCusWasteDetail)
+        // ผิดพลาดตรงนี้ไม่กระทบผลที่บันทึกไปแล้ว ครั้งถัดไปจะส่งส่วนที่เหลือให้เอง
+        // final = ครั้งสุดท้ายของรอบ จึงแจ้งรายการที่ส่งไม่ได้ (ไม่แจ้งซ้ำทุกโรงงาน)
+        private async Task<(int Reasons, int Statuses, bool Ok)> SendToLicenceAsync(bool final)
+        {
+            var reasons = new List<(int Id, DenialPlanRow Row)>();
+            var statuses = new List<StatusPlanRow>();
+            var ok = true;
+
+            // แยกกัน เพื่อให้ส่วนหนึ่งผิดพลาดแล้วอีกส่วนยังทำต่อ
+            async Task TryAsync(string what, Func<Task> work)
+            {
+                try { await work(); }
+                catch (Exception ex)
+                {
+                    ok = false;
+                    _log.Error($"{what}ไม่สำเร็จ: {LogView.FirstLine(ex.Message)}");
+                    WriteErrorDetail(what, ex);
+                }
+            }
+
+            await TryAsync("ส่งผลไป กอ.1 ", async () =>
+            {
+                var db = new DenialDb();
+                var (database, reasonPlan, statusPlan) = await db.BuildPlanAsync();
+
+                await TryAsync("ส่งเหตุผลไป กอ.1 ", () => db.InsertAsync(reasonPlan, reasons));
+                if (reasons.Count > 0) _log.Done($"ส่งเหตุผลไป กอ.1 แล้ว {reasons.Count:N0} แถว ({database})");
+                foreach (var x in reasons.Take(20))
+                    _log.Info($"{x.Row.RequestNumber} รายการที่ {x.Row.ItemNo} {LogView.OneLine(x.Row.WasteName)} → ID {x.Id}, ReasonsId {x.Row.ReasonsId}");
+                if (reasons.Count > 20) _log.Info($"... และอีก {reasons.Count - 20:N0} แถว ดูได้ที่ {DenialDb.HistoryPath}");
+
+                await TryAsync("อัปเดต StatusList ", () => db.UpdateStatusAsync(statusPlan, statuses));
+                if (statuses.Count > 0) _log.Done($"อัปเดต StatusList แล้ว {statuses.Count:N0} รายการ ({database})");
+                foreach (var x in statuses.Take(20))
+                    _log.Info($"{x.RequestNumber} รายการที่ {x.ItemNo} {LogView.OneLine(x.WasteName)} → {(x.New == "" ? "(ว่าง)" : x.New)}");
+                if (statuses.Count > 20) _log.Info($"... และอีก {statuses.Count - 20:N0} รายการ ดูได้ที่ {DenialDb.StatusHistoryPath}");
+
+                if (!final) return;
+
+                // จับคู่ไม่ได้ ไม่แน่ใจ หรือค่าขัดกัน: ไม่เขียน แต่ต้องบอกให้คนไปตรวจเอง
+                var unsure = reasonPlan.Where(x => x.Action is DenialPlan.Check or DenialPlan.Skip).Select(x => (x.RequestNumber, x.ItemNo, x.Note))
+                    .Concat(statusPlan.Where(x => x.Note != "").Select(x => (x.RequestNumber, x.ItemNo, x.Note)))
+                    .Distinct().OrderBy(x => x.RequestNumber).ThenBy(x => x.ItemNo).ToList();
+                if (unsure.Count > 0)
+                {
+                    ok = false;
+                    _log.Warn($"มี {unsure.Count:N0} เรื่องที่ไม่ได้ส่งไป กอ.1 กรุณาตรวจเอง");
+                    foreach (var x in unsure.Take(20)) _log.Warn($"{x.RequestNumber} รายการที่ {x.ItemNo}: {x.Note}");
+                    if (unsure.Count > 20) _log.Warn($"... และอีก {unsure.Count - 20:N0} เรื่อง");
+                }
+            });
+            return (reasons.Count, statuses.Count, ok);
         }
 
         public async Task RandomDelay(int minDelay, int maxDelay)

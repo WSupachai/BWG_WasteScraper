@@ -70,7 +70,7 @@
    Copy-Item config.example.json config.json
    ```
 
-3. แก้ connection string ใน `config.json`
+3. แก้ connection string ใน `config.json` และวันเริ่มติดตามผล `FollowUpFrom` (ปี ค.ศ. `yyyy-MM-dd` ปุ่ม "ติดตามผล" จะดูเฉพาะคำขอที่ดำเนินการเสร็จสิ้นแล้วและยื่นตั้งแต่วันนั้น ถ้าไม่ใส่ใช้ 2026-12-28)
 
    ```json
    {

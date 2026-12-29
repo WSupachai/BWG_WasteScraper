@@ -91,9 +91,9 @@ PK: `AcceptanceItemId` (INT จาก `acceptance-item-card-{id}`), FK: `Accepta
 | `QuantityTon` | DECIMAL NULL | ปริมาณรับจัดการ (ตัน) |
 | `ManagementCode` / `ManagementCodeText` | NVARCHAR | รหัสการจัดการ / ข้อความเต็ม |
 | `ResponseResult` | NVARCHAR | `ตอบรับ` / `ไม่ตอบรับ` / `ยังไม่เลือก` |
-| `ReviewResult` | NVARCHAR(50) NULL | ผลพิจารณาของกรมโรงงาน ตามข้อความบนเว็บ เช่น `เอกสารไม่ครบ` (NULL = ยังไม่มีผล) |
+| `ReviewResult` | NVARCHAR(50) NULL | ผลพิจารณาของกรมโรงงาน ตามข้อความบนเว็บ เช่น `เอกสารไม่ครบ` หรือ `ไม่ตอบรับ` ถ้าผู้รับดำเนินการไม่ตอบรับรายการนั้น (NULL = ยังไม่มีผล) |
 | `ReviewReason` | NVARCHAR(1000) NULL | เหตุผลการพิจารณา |
-| `ReviewedAt` | DATETIME2(0) NULL | วันที่พิจารณา (ค.ศ.) |
+| `ReviewedAt` | DATETIME2(0) NULL | วันที่พิจารณา (ค.ศ.) (ถ้าไม่ตอบรับทั้งคำขอ = วันที่ไม่ตอบรับ) |
 | `LastCheckedAt` | DATETIME2(0) NULL | เวลาที่โปรแกรมอ่านรายการนี้จากเว็บล่าสุด |
 | `M01` … `M12` | DECIMAL NULL | ปริมาณรายเดือน ม.ค.–ธ.ค. |
 | `UpdatedAt` | DATETIME2 | เวลาอัปเดตล่าสุด |

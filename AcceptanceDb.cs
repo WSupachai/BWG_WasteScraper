@@ -103,8 +103,9 @@ UPDATE dbo.Acceptance_DT SET
     ResponseResult=@ResponseResult, {mSet},
     -- อ่านไม่พบผล: คงผลเดิมไว้ทั้งชุด / พบผล: แทนที่ทั้งชุด ไม่ให้เหตุผลเก่าค้างกับผลใหม่
     ReviewReason=CASE WHEN @ReviewResult IS NULL THEN ReviewReason ELSE @ReviewReason END,
-    ReviewedAt=CASE WHEN @ReviewResult IS NULL THEN ReviewedAt ELSE @ReviewedAt END,
-    ReviewResult=COALESCE(@ReviewResult, ReviewResult),
+    -- ไม่ตอบรับ มาจากสถานะรายการ ถ้าสถานะเปลี่ยนแล้วต้องไม่ค้าง
+    ReviewedAt=CASE WHEN @ReviewResult IS NULL AND ReviewResult<>N'ไม่ตอบรับ' THEN ReviewedAt ELSE @ReviewedAt END,
+    ReviewResult=CASE WHEN @ReviewResult IS NULL AND ReviewResult<>N'ไม่ตอบรับ' THEN ReviewResult ELSE @ReviewResult END,
     LastCheckedAt=SYSDATETIME(), UpdatedAt=SYSDATETIME()
 WHERE AcceptanceItemId=@AcceptanceItemId;
 IF @@ROWCOUNT = 0
@@ -116,6 +117,9 @@ VALUES
     (@AcceptanceItemId, @AcceptanceId, @ItemNo, @ItemStatus, @WasteCode, @WasteCodeText, @WasteName,
      @QuantityTon, @WasteDescription, @Hazard, @ManagementCode, @ManagementCodeText, @ResponseResult, {mVals},
      @ReviewResult, @ReviewReason, @ReviewedAt, SYSDATETIME());";
+
+                // วันที่ไม่ตอบรับมีเฉพาะในตาราง และเป็นวันที่ของทั้งคำขอ จึงใช้ได้เมื่อไม่ตอบรับทั้งคำขอเท่านั้น
+                var declinedAt = ReviewTracking.IsDeclinedRow(row.Status) ? row.Status : "";
 
                 foreach (var it in d.Items)
                 {
@@ -140,7 +144,7 @@ VALUES
                     cmd.Parameters.AddWithValue("@ResponseResult", it.Response);
                     cmd.Parameters.Add("@ReviewResult", SqlDbType.NVarChar, 50).Value = Db(NullIfBlank(it.ReviewResult));
                     cmd.Parameters.Add("@ReviewReason", SqlDbType.NVarChar, ReviewReasonMax).Value = Db(NullIfBlank(it.ReviewReason));
-                    cmd.Parameters.Add("@ReviewedAt", SqlDbType.DateTime2).Value = Db(ParseThaiDate(it.ReviewedAt));
+                    cmd.Parameters.Add("@ReviewedAt", SqlDbType.DateTime2).Value = Db(ParseThaiDate(it.ReviewResult == ReviewTracking.Declined ? declinedAt : it.ReviewedAt));
                     for (var m = 0; m < 12; m++)
                         cmd.Parameters.AddWithValue($"@M{m + 1:00}", Db(ParseDecimal(months.ElementAtOrDefault(m) ?? "")));
                     await cmd.ExecuteNonQueryAsync();
@@ -153,6 +157,48 @@ VALUES
                 await tx.RollbackAsync();
                 throw;
             }
+        }
+
+        // คำขอที่ไม่ตอบรับทั้งใบ: อัปเดตจากช่องสถานะในตารางโดยไม่ต้องเปิดคำขอ (มีผลเฉพาะคำขอที่มีในฐานแล้ว)
+        public async Task SaveDeclinedAsync(string acceptanceId, string statusCell)
+        {
+            const string sql = @"
+UPDATE dbo.Acceptance_HD SET Status=@Declined, UpdatedAt=SYSDATETIME()
+WHERE AcceptanceId=@Id AND ISNULL(Status, N'')<>@Declined;
+UPDATE dbo.Acceptance_DT SET ReviewResult=@Declined, ReviewedAt=@At, LastCheckedAt=SYSDATETIME(), UpdatedAt=SYSDATETIME()
+WHERE AcceptanceId=@Id AND (ReviewResult IS NULL OR (ReviewResult=@Declined AND ReviewedAt IS NULL));";
+
+            await using var conn = CreateConnection();
+            await conn.OpenAsync();
+            await using var cmd = new SqlCommand(sql, conn);
+            cmd.Parameters.Add("@Id", SqlDbType.Int).Value = int.Parse(acceptanceId);
+            cmd.Parameters.Add("@Declined", SqlDbType.NVarChar, 50).Value = ReviewTracking.Declined;
+            cmd.Parameters.Add("@At", SqlDbType.DateTime2).Value = Db(ParseThaiDate(statusCell));
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        // คำขอทั้งหมดในฐาน พร้อมบอกว่าผลจบแล้วหรือยัง (จบเมื่อทุกรายการของเสียจบ)
+        public async Task<List<TrackedRequest>> LoadTrackedAsync()
+        {
+            const string sql = @"
+SELECT h.AcceptanceId, h.RequestNumber, h.OperatorFactoryName, h.SubmittedAt, h.Status,
+       d.AcceptanceItemId, d.ItemStatus, d.ResponseResult, d.ReviewResult
+FROM dbo.Acceptance_HD h
+LEFT JOIN dbo.Acceptance_DT d ON d.AcceptanceId = h.AcceptanceId;";
+
+            var rows = new List<(int Id, string No, string Operator, DateTime? At, bool Settled)>();
+            await using var conn = CreateConnection();
+            await conn.OpenAsync();
+            await using var cmd = new SqlCommand(sql, conn);
+            await using var r = await cmd.ExecuteReaderAsync();
+            string? Str(int i) => r.IsDBNull(i) ? null : r.GetString(i);
+            while (await r.ReadAsync())
+                rows.Add((r.GetInt32(0), Str(1) ?? "", (Str(2) ?? "").Trim(), r.IsDBNull(3) ? null : r.GetDateTime(3),
+                          !r.IsDBNull(5) && ReviewTracking.IsSettled(Str(4), Str(6), Str(7), Str(8))));
+
+            return rows.GroupBy(x => x.Id)
+                       .Select(g => new TrackedRequest(g.Key, g.First().No, g.First().Operator, g.First().At, g.All(x => x.Settled)))
+                       .ToList();
         }
 
         // ---------- helpers ----------
