@@ -660,7 +660,9 @@ namespace BWG_WasteScraper
                     if (checks.Count > 20) _log.Warn($"... และอีก {checks.Count - 20:N0} รายการ ดูได้ในไฟล์ Excel");
                     await TryAsync("ส่งออกรายการที่ต้องตรวจเอง ", () =>
                     {
-                        checkFile = OutPath($"need-check-{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.xlsx");
+                        // ไฟล์ให้คนเปิดดู จึงไว้บน Desktop เหมือนรายงานอื่น
+                        checkFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
+                                                 $"need-check-{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.xlsx");
                         try { CheckReport.Save(checkFile, database, checks); }
                         catch { checkFile = ""; throw; }
                         return Task.CompletedTask;
