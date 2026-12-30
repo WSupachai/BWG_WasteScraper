@@ -1,5 +1,7 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace BWG_WasteScraper
 {
@@ -31,6 +33,28 @@ namespace BWG_WasteScraper
             if (date > DateTime.Today)
                 throw new FormatException($"FollowUpFrom ใน config.json เป็นวันในอนาคต: {configValue} (ใช้ปี ค.ศ.)");
             return date;
+        }
+
+        // เลขที่คำขอที่ผู้ใช้พิมพ์ คั่นด้วยจุลภาค ช่องว่าง หรือขึ้นบรรทัด / Invalid = ที่รูปแบบผิดหรือเป็นเดือนในอนาคต
+        public static (List<string> Numbers, List<string> Invalid) ParseRequestNumbers(string text)
+        {
+            var all = Regex.Split(text, @"[\s,;]+").Where(x => x != "").Distinct().ToList();
+            var valid = all.Where(x => Regex.IsMatch(x, "^(0[1-9]|1[0-2])25[0-9]{2}-[0-9]+$") && SubmittedMonth(x) <= DateTime.Today).ToList();
+            return (valid, all.Except(valid).ToList());
+        }
+
+        // เลขที่คำขอขึ้นต้นด้วยเดือนและปี พ.ศ. ที่ยื่น เช่น 112569-3156
+        private static DateTime SubmittedMonth(string requestNumber) =>
+            new(int.Parse(requestNumber[2..6]) - 543, int.Parse(requestNumber[..2]), 1);
+
+        // ช่วงวันที่ยื่นที่ครอบคลุมทุกเลข: ถ้ามีในฐานใช้วันที่ยื่นจริง ถ้าไม่มีใช้ทั้งเดือนตามเลขที่
+        // เผื่อวันสิ้นสุดอีก 1 วัน กันเว็บตัดที่เที่ยงคืน และมีคำขอที่ยื่นหลังเที่ยงคืนวันสิ้นเดือนแต่ใช้เลขของเดือนเดิม
+        public static (DateTime From, DateTime To) SearchRange(IEnumerable<string> numbers, IReadOnlyList<TrackedRequest> tracked)
+        {
+            var ranges = numbers.Select(n => tracked.FirstOrDefault(t => t.RequestNumber.Trim() == n)?.SubmittedAt is DateTime at
+                ? (From: at.Date, To: at.Date.AddDays(1)) : (From: SubmittedMonth(n), To: SubmittedMonth(n).AddMonths(1))).ToList();
+            var to = ranges.Max(x => x.To);
+            return (ranges.Min(x => x.From), to > DateTime.Today ? DateTime.Today : to);
         }
 
         public static bool IsSettled(string? requestStatus, string? itemStatus, string? response, string? reviewResult)
